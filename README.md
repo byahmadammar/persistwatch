@@ -1,15 +1,22 @@
-# PersistWatch v1
+<div align="center">
 
-> **Read-only Windows Persistence & Autostart Security Auditor in Rust (`clap` CLI + `ratatui` TUI)**
->
-> **أداة مفتوحة المصدر بلغة Rust للفحص الأمني لنقاط الثبات والتشغيل التلقائي في نظام ويندوز بوضع القراءة فقط (واجهة سطر أوامر + واجهة طرفية تفاعلية)**
+<p>
+  <img src="assets/banner.svg" alt="PersistWatch — Read-Only Windows Persistence &amp; Autostart Security Auditor" width="100%" />
+</p>
 
-[English Documentation](#english-documentation) | [الوثائق باللغة العربية](#الوثائق-باللغة-العربية)
+[![Rust](https://img.shields.io/badge/Rust-1.85%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](Cargo.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/byahmadammar/persistwatch/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/byahmadammar/persistwatch/actions)
+[![Target](https://img.shields.io/badge/Target-Windows%2010%2F11%20%7C%20Offline-0078D4?style=flat-square&logo=windows&logoColor=white)](#audited-persistence-vectors)
+[![Safety](https://img.shields.io/badge/Safety-Strict%20Read--Only%20(v1)-10B981?style=flat-square)](#strict-read-only-safety-guarantees-v1)
 
-![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange?logo=rust)
-![Platform](https://img.shields.io/badge/Target-Windows%2010%2F11%20%7C%20Offline%20Cross--Platform-blue)
-![Mode](https://img.shields.io/badge/Safety-Strict%20Read--Only%20(v1)-brightgreen)
-![License](https://img.shields.io/badge/License-MIT-lightgrey)
+**Read-only Windows Persistence & Autostart Security Auditor in Rust (`clap` CLI + `ratatui` TUI)**
+
+**أداة مفتوحة المصدر بلغة Rust للفحص الأمني لنقاط الثبات والتشغيل التلقائي في نظام ويندوز بوضع القراءة فقط (واجهة سطر أوامر + واجهة طرفية تفاعلية)**
+
+[**English Documentation**](#english-documentation) · [**الوثائق باللغة العربية**](#الوثائق-باللغة-العربية)
+
+</div>
 
 ---
 

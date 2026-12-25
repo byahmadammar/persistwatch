@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="pw-banner" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-labelledby="pw-banner-title pw-banner-desc">
+  <title id="pw-banner-title">PersistWatch — Read-Only Windows Persistence and Autostart Security Auditor</title>
+  <desc id="pw-banner-desc">Dark-mode banner for PersistWatch by @byahmadammar: a pure-Rust read-only Windows persistence auditor covering 7 autostart vectors, Authenticode and SHA-256 verification, baseline drift diffs, and offline JSON/HTML reports.</desc>
+  <style>
+    #pw-banner .bg { fill: #0d1117; }
+    #pw-banner .grid-line { stroke: #151c28; stroke-width: 1; }
+    #pw-banner .outer-frame { fill: none; stroke: #26354d; stroke-width: 1.5; }
+    #pw-banner .panel { fill: #121924; stroke: #26354d; stroke-width: 1.5; }
+    #pw-banner .raised { fill: #161f2e; stroke: #283852; stroke-width: 1; }
+    #pw-banner .divider { stroke: #1f2d42; stroke-width: 1; }
+    #pw-banner .plate-outer { fill: #0d1117; stroke: #26354d; stroke-width: 4; }
+    #pw-banner .plate-inner { fill: #080e1a; stroke: #182336; stroke-width: 1.5; }
+    #pw-banner .plate-grid { stroke: #121c2c; stroke-width: 1; }
+    #pw-banner .core-cut { fill: #080e1a; }
+
+    #pw-banner .ink { fill: #f1f5f9; }
+    #pw-banner .ink-sec { fill: #cbd5e1; }
+    #pw-banner .ink-muted { fill: #9fb0c7; }
+    #pw-banner .accent { fill: #22d3ee; }
+    #pw-banner .accent-stroke { stroke: #22d3ee; fill: none; }
+
+    #pw-banner .pill-accent { fill: #0b2638; stroke: #22d3ee; stroke-width: 1; }
+    #pw-banner .pill-brand { fill: #131d2b; stroke: #2d415e; stroke-width: 1; }
+    #pw-banner .pill-ok { fill: #0d2e25; stroke: #34d399; stroke-width: 1; }
+    #pw-banner .pill-info { fill: #0c273a; stroke: #38bdf8; stroke-width: 1; }
+    #pw-banner .pill-warn { fill: #2e210a; stroke: #fbbf24; stroke-width: 1; }
+    #pw-banner .pill-high { fill: #33151b; stroke: #fca5a5; stroke-width: 1; }
+
+    #pw-banner .st-ok { fill: #34d399; }
+    #pw-banner .st-info { fill: #38bdf8; }
+    #pw-banner .st-warn { fill: #fbbf24; }
+    #pw-banner .st-high { fill: #fca5a5; }
+
+    #pw-banner .sans { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter', 'Helvetica Neue', Arial, sans-serif; }
+    #pw-banner .mono { font-family: 'Cascadia Mono', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', ui-monospace, monospace; }
+  </style>
+
+  <!-- GitHub Dark Canvas (#0d1117) -->
+  <rect class="bg" width="1280" height="360"/>
+
+  <!-- Subtle Structural Blueprint Grid -->
+  <g aria-hidden="true">
+    <line class="grid-line" x1="64" y1="0" x2="64" y2="360"/>
+    <line class="grid-line" x1="128" y1="0" x2="128" y2="360"/>
+    <line class="grid-line" x1="192" y1="0" x2="192" y2="360"/>
+    <line class="grid-line" x1="256" y1="0" x2="256" y2="360"/>
+    <line class="grid-line" x1="320" y1="0" x2="320" y2="360"/>
+    <line class="grid-line" x1="384" y1="0" x2="384" y2="360"/>
+    <line class="grid-line" x1="448" y1="0" x2="448" y2="360"/>
+    <line class="grid-line" x1="512" y1="0" x2="512" y2="360"/>
+    <line class="grid-line" x1="576" y1="0" x2="576" y2="360"/>
+    <line class="grid-line" x1="640" y1="0" x2="640" y2="360"/>
+    <line class="grid-line" x1="704" y1="0" x2="704" y2="360"/>
+    <line class="grid-line" x1="768" y1="0" x2="768" y2="360"/>
+    <line class="grid-line" x1="832" y1="0" x2="832" y2="360"/>
+    <line class="grid-line" x1="896" y1="0" x2="896" y2="360"/>
+    <line class="grid-line" x1="960" y1="0" x2="960" y2="360"/>
+    <line class="grid-line" x1="1024" y1="0" x2="1024" y2="360"/>
+    <line class="grid-line" x1="1088" y1="0" x2="1088" y2="360"/>
+    <line class="grid-line" x1="1152" y1="0" x2="1152" y2="360"/>
+    <line class="grid-line" x1="1216" y1="0" x2="1216" y2="360"/>
+    <line class="grid-line" x1="0" y1="60" x2="1280" y2="60"/>
+    <line class="grid-line" x1="0" y1="120" x2="1280" y2="120"/>
+    <line class="grid-line" x1="0" y1="180" x2="1280" y2="180"/>
+    <line class="grid-line" x1="0" y1="240" x2="1280" y2="240"/>
+    <line class="grid-line" x1="0" y1="300" x2="1280" y2="300"/>
+  </g>
+
+  <!-- Signature Chamfered Architectural Frame -->
+  <path class="outer-frame" d="M 28 14 H 1252 L 1266 28 V 332 L 1252 346 H 28 L 14 332 V 28 Z"/>
+  <path class="accent-stroke" d="M 30 14 H 116" stroke-width="3"/>
+  <path class="accent-stroke" d="M 1164 346 H 1250" stroke-width="3"/>
+
+  <!-- Left Hero Emblem (exact 0.5x scale of assets/logo.svg) -->
+  <g transform="translate(46,52) scale(0.5)">
+    <path class="plate-outer" d="M 48 16 H 208 L 240 48 V 208 L 208 240 H 48 L 16 208 V 48 Z"/>
+    <path class="plate-inner" d="M 54 26 H 202 L 230 54 V 202 L 202 230 H 54 L 26 202 V 54 Z"/>
+    <line class="plate-grid" x1="128" y1="28" x2="128" y2="54"/>
+    <line class="plate-grid" x1="128" y1="208" x2="128" y2="228"/>
+    <line class="plate-grid" x1="28" y1="122" x2="54" y2="122"/>
+    <line class="plate-grid" x1="202" y1="122" x2="228" y2="122"/>
+    <path class="accent" d="M 54 34 H 90 V 40 H 54 Z"/>
+    <path class="accent" d="M 166 216 H 202 V 222 H 166 Z"/>
+    <path class="ink" fill-rule="evenodd" d="M 72 56 H 184 L 200 72 V 146 L 128 206 L 56 146 V 72 Z M 78 70 L 70 78 V 139 L 128 187 L 186 139 V 78 L 178 70 Z"/>
+    <path class="accent" d="M 94 80 H 116 V 86 H 94 Z"/>
+    <path class="ink" d="M 122 80 H 134 V 86 H 122 Z"/>
+    <path class="accent" d="M 140 80 H 162 V 86 H 140 Z"/>
+    <path class="accent" fill-rule="evenodd" d="M 82 122 L 106 96 H 150 L 174 122 L 150 148 H 106 Z M 95 122 L 112 105 H 144 L 161 122 L 144 139 H 112 Z"/>
+    <path class="ink" d="M 128 109 L 141 122 L 128 135 L 115 122 Z"/>
+    <path class="core-cut" d="M 128 117 L 133 122 L 128 127 L 123 122 Z"/>
+    <path class="accent" d="M 108 156 H 120 L 128 163 L 136 156 H 148 L 128 173 Z"/>
+  </g>
+
+  <!-- Brand Identity & Title -->
+  <text x="196" y="106" class="sans ink" font-size="44" font-weight="700" letter-spacing="-0.02em">PersistWatch</text>
+
+  <!-- Inline Status & Author Pills -->
+  <rect x="492" y="76" width="100" height="28" rx="4" class="pill-accent"/>
+  <text x="542" y="94" text-anchor="middle" class="mono accent" font-size="11.5" font-weight="700">READ-ONLY</text>
+
+  <rect x="602" y="76" width="156" height="28" rx="4" class="pill-brand"/>
+  <text x="680" y="94" text-anchor="middle" class="mono ink-muted" font-size="11.5" font-weight="600">@byahmadammar</text>
+
+  <!-- Concise Tagline & Sub-copy -->
+  <text x="196" y="140" class="sans ink-sec" font-size="18.5" font-weight="500">Read-Only Windows Persistence &amp; Autostart Security Auditor</text>
+  <text x="196" y="168" class="mono ink-muted" font-size="12.5" font-weight="400">Authenticode &amp; SHA-256 · Baseline Drift Diffs · MITRE ATT&amp;CK</text>
+
+  <!-- Capability Tags (aligned x=54..758) -->
+  <g>
+    <rect x="54" y="212" width="108" height="28" rx="4" class="raised"/>
+    <text x="108" y="230.5" text-anchor="middle" class="mono ink" font-size="12">Rust 1.85+</text>
+
+    <rect x="172" y="212" width="160" height="28" rx="4" class="raised"/>
+    <text x="252" y="230.5" text-anchor="middle" class="mono ink" font-size="12">CLI + ratatui TUI</text>
+
+    <rect x="342" y="212" width="146" height="28" rx="4" class="raised"/>
+    <text x="415" y="230.5" text-anchor="middle" class="mono ink" font-size="12">7 Win32 Vectors</text>
+
+    <rect x="498" y="212" width="114" height="28" rx="4" class="raised"/>
+    <text x="555" y="230.5" text-anchor="middle" class="mono ink" font-size="12">JSON / HTML</text>
+
+    <rect x="622" y="212" width="136" height="28" rx="4" class="raised"/>
+    <text x="690" y="230.5" text-anchor="middle" class="mono ink" font-size="12">Zero Mutation</text>
+  </g>
+
+  <!-- Bottom Command Bar -->
+  <line class="divider" x1="54" y1="268" x2="758" y2="268"/>
+  <text x="54" y="302" class="mono accent" font-size="13" font-weight="700">$</text>
+  <text x="70" y="302" class="mono ink-sec" font-size="12.5">persistwatch scan --baseline golden.json --html audit.html</text>
+
+  <!-- Right Telemetry Panel: 7 Persistence Vectors -->
+  <rect x="796" y="36" width="432" height="288" rx="8" class="panel"/>
+
+  <!-- Panel Header -->
+  <text x="816" y="61" class="mono ink-muted" font-size="11.5" font-weight="700" letter-spacing="0.06em">AUDIT SURFACE // 7 VECTORS</text>
+  <rect x="1135" y="53" width="7" height="7" rx="1" class="st-ok"/>
+  <text x="1208" y="61" text-anchor="end" class="mono st-ok" font-size="11" font-weight="700">READ-ONLY</text>
+  <line class="divider" x1="814" y1="74" x2="1210" y2="74"/>
+
+  <!-- Row 1: Run / RunOnce -->
+  <rect x="816" y="87" width="3" height="14" rx="1" class="st-ok"/>
+  <text x="828" y="99" class="sans ink" font-size="13" font-weight="600">Run / RunOnce Keys</text>
+  <text x="1038" y="99" class="mono ink-muted" font-size="11.5">T1547.001</text>
+  <rect x="1130" y="84" width="78" height="20" rx="3" class="pill-ok"/>
+  <text x="1169" y="98" text-anchor="middle" class="mono st-ok" font-size="10.5" font-weight="700">SIGNED</text>
+  <line class="divider" x1="816" y1="109" x2="1208" y2="109"/>
+
+  <!-- Row 2: Startup Folders -->
+  <rect x="816" y="117" width="3" height="14" rx="1" class="st-ok"/>
+  <text x="828" y="129" class="sans ink" font-size="13" font-weight="600">Startup Folders (.lnk)</text>
+  <text x="1038" y="129" class="mono ink-muted" font-size="11.5">T1547.001</text>
+  <rect x="1130" y="114" width="78" height="20" rx="3" class="pill-ok"/>
+  <text x="1169" y="128" text-anchor="middle" class="mono st-ok" font-size="10.5" font-weight="700">VALID</text>
+  <line class="divider" x1="816" y1="139" x2="1208" y2="139"/>
+
+  <!-- Row 3: Scheduled Tasks -->
+  <rect x="816" y="147" width="3" height="14" rx="1" class="st-info"/>
+  <text x="828" y="159" class="sans ink" font-size="13" font-weight="600">Scheduled Tasks XML</text>
+  <text x="1038" y="159" class="mono ink-muted" font-size="11.5">T1053.005</text>
+  <rect x="1130" y="144" width="78" height="20" rx="3" class="pill-info"/>
+  <text x="1169" y="158" text-anchor="middle" class="mono st-info" font-size="10.5" font-weight="700">CATALOG</text>
+  <line class="divider" x1="816" y1="169" x2="1208" y2="169"/>
+
+  <!-- Row 4: Auto-Start Services -->
+  <rect x="816" y="177" width="3" height="14" rx="1" class="st-info"/>
+  <text x="828" y="189" class="sans ink" font-size="13" font-weight="600">Auto-Start Services</text>
+  <text x="1038" y="189" class="mono ink-muted" font-size="11.5">T1543.003</text>
+  <rect x="1130" y="174" width="78" height="20" rx="3" class="pill-info"/>
+  <text x="1169" y="188" text-anchor="middle" class="mono st-info" font-size="10.5" font-weight="700">CATALOG</text>
+  <line class="divider" x1="816" y1="199" x2="1208" y2="199"/>
+
+  <!-- Row 5: Winlogon -->
+  <rect x="816" y="207" width="3" height="14" rx="1" class="st-warn"/>
+  <text x="828" y="219" class="sans ink" font-size="13" font-weight="600">Winlogon Chain</text>
+  <text x="1038" y="219" class="mono ink-muted" font-size="11.5">T1547.004</text>
+  <rect x="1130" y="204" width="78" height="20" rx="3" class="pill-warn"/>
+  <text x="1169" y="218" text-anchor="middle" class="mono st-warn" font-size="10.5" font-weight="700">DIFF +1</text>
+  <line class="divider" x1="816" y1="229" x2="1208" y2="229"/>
+
+  <!-- Row 6: IFEO -->
+  <rect x="816" y="237" width="3" height="14" rx="1" class="st-high"/>
+  <text x="828" y="249" class="sans ink" font-size="13" font-weight="600">IFEO / SilentExit</text>
+  <text x="1038" y="249" class="mono ink-muted" font-size="11.5">T1546.012</text>
+  <rect x="1130" y="234" width="78" height="20" rx="3" class="pill-high"/>
+  <text x="1169" y="248" text-anchor="middle" class="mono st-high" font-size="10.5" font-weight="700">HIGH</text>
+  <line class="divider" x1="816" y1="259" x2="1208" y2="259"/>
+
+  <!-- Row 7: Browser Extensions -->
+  <rect x="816" y="267" width="3" height="14" rx="1" class="st-ok"/>
+  <text x="828" y="279" class="sans ink" font-size="13" font-weight="600">Browser Extensions</text>
+  <text x="1038" y="279" class="mono ink-muted" font-size="11.5">T1176</text>
+  <rect x="1130" y="264" width="78" height="20" rx="3" class="pill-ok"/>
+  <text x="1169" y="278" text-anchor="middle" class="mono st-ok" font-size="10.5" font-weight="700">CLEAN</text>
+
+  <!-- Panel Footer -->
+  <line class="divider" x1="814" y1="294" x2="1210" y2="294"/>
+  <text x="816" y="312" class="mono ink-muted" font-size="11">WinVerifyTrust · SHA-256 · Offline Reports</text>
+  <text x="1208" y="312" text-anchor="end" class="mono accent" font-size="11" font-weight="700">v1.0</text>
+</svg>
