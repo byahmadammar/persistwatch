@@ -1,0 +1,23 @@
+# Rust / Cargo build artifacts
+/target/
+target/
+Cargo.lock
+**/*.rs.bk
+*.exe
+*.pdb
+*.dll
+*.lib
+*.rlib
+*.rmeta
+*.d
+*.profraw
+*.profdata
+
+# Generated reports and baseline snapshots
+*.html
+*.json
+!fixtures/**/*.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

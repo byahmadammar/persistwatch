@@ -1,0 +1,55 @@
+//! Terminal lifecycle and event loop for `PersistWatch`'s interactive ratatui TUI.
+
+pub mod app;
+pub mod ui;
+
+use std::io;
+use std::time::Duration;
+
+use anyhow::Result;
+use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+use crate::model::ScanSnapshot;
+use crate::snapshot::DiffReport;
+use crate::tui::app::TuiApp;
+
+struct TerminalCleanup;
+
+impl Drop for TerminalCleanup {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
+
+/// Launches the interactive read-only `PersistWatch` TUI until the user exits.
+pub fn run_tui(snapshot: ScanSnapshot, diff: Option<DiffReport>) -> Result<()> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let _cleanup = TerminalCleanup;
+
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+    let mut app = TuiApp::new(snapshot, diff);
+
+    while !app.should_quit {
+        terminal.draw(|frame| ui::render(frame, &mut app))?;
+        if event::poll(Duration::from_millis(200))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    app.handle_key(key);
+                }
+            }
+        }
+    }
+
+    terminal.show_cursor()?;
+    Ok(())
+}
