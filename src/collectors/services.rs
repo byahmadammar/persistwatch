@@ -21,10 +21,11 @@ impl Collector for ServicesCollector {
         let mut out = CollectorOutput::default();
         let base_loc = format_reg_path(RegHive::Hklm, SERVICES_SUBKEY);
 
-        let service_names = match ctx
-            .registry
-            .enum_subkeys(RegHive::Hklm, SERVICES_SUBKEY, RegView::View64)
-        {
+        let service_names = match ctx.registry.enum_subkeys(
+            RegHive::Hklm,
+            SERVICES_SUBKEY,
+            RegView::View64,
+        ) {
             RegReadResult::Ok(names) => names,
             RegReadResult::NotFound => return out,
             RegReadResult::AccessDenied => {
@@ -57,21 +58,22 @@ impl Collector for ServicesCollector {
             let svc_key = format!(r"{SERVICES_SUBKEY}\{svc_name}");
             let svc_loc = format_reg_path(RegHive::Hklm, &svc_key);
 
-            let start_val = match ctx
-                .registry
-                .get_value(RegHive::Hklm, &svc_key, "Start", RegView::View64)
-            {
-                RegReadResult::Ok(v) => v.as_dword(),
-                RegReadResult::AccessDenied => {
-                    out.warnings.push(CollectorWarning {
-                        category: Category::Services,
-                        location: svc_loc,
-                        message: "Access denied reading service configuration".to_string(),
-                    });
-                    continue;
-                }
-                _ => None,
-            };
+            let start_val =
+                match ctx
+                    .registry
+                    .get_value(RegHive::Hklm, &svc_key, "Start", RegView::View64)
+                {
+                    RegReadResult::Ok(v) => v.as_dword(),
+                    RegReadResult::AccessDenied => {
+                        out.warnings.push(CollectorWarning {
+                            category: Category::Services,
+                            location: svc_loc,
+                            message: "Access denied reading service configuration".to_string(),
+                        });
+                        continue;
+                    }
+                    _ => None,
+                };
 
             let Some(start) = start_val else {
                 continue;
@@ -83,15 +85,14 @@ impl Collector for ServicesCollector {
                 continue;
             }
 
-            let image_path = match ctx.registry.get_value(
-                RegHive::Hklm,
-                &svc_key,
-                "ImagePath",
-                RegView::View64,
-            ) {
-                RegReadResult::Ok(v) => v.as_str().map(ToOwned::to_owned),
-                _ => None,
-            };
+            let image_path =
+                match ctx
+                    .registry
+                    .get_value(RegHive::Hklm, &svc_key, "ImagePath", RegView::View64)
+                {
+                    RegReadResult::Ok(v) => v.as_str().map(ToOwned::to_owned),
+                    _ => None,
+                };
 
             // Check Parameters\ServiceDll for svchost-hosted DLL services.
             let params_key = format!(r"{svc_key}\Parameters");
@@ -115,12 +116,7 @@ impl Collector for ServicesCollector {
                 .into_dword();
             let delayed = ctx
                 .registry
-                .get_value(
-                    RegHive::Hklm,
-                    &svc_key,
-                    "DelayedAutostart",
-                    RegView::View64,
-                )
+                .get_value(RegHive::Hklm, &svc_key, "DelayedAutostart", RegView::View64)
                 .into_dword()
                 .unwrap_or(0)
                 == 1;
@@ -153,9 +149,10 @@ impl Collector for ServicesCollector {
                 .metadata
                 .insert("start_mode".to_string(), start_mode.to_string());
             if let Some(t) = svc_type {
-                entry
-                    .metadata
-                    .insert("service_type".to_string(), describe_service_type(t).to_string());
+                entry.metadata.insert(
+                    "service_type".to_string(),
+                    describe_service_type(t).to_string(),
+                );
             }
             if let Some(dn) = display_name {
                 entry.metadata.insert("display_name".to_string(), dn);

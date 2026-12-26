@@ -10,8 +10,12 @@ use crate::collectors::CollectorConfig;
 use crate::demo::{generate_demo_baseline, generate_demo_current};
 use crate::engine::run_live_scan;
 use crate::model::{Category, RiskLevel, ScanSnapshot, ScanSummary, SignatureStatus};
-use crate::report::html::{render_diff_html, render_snapshot_html, write_diff_html, write_snapshot_html};
-use crate::report::json::{render_diff_json, render_snapshot_json, write_diff_json, write_snapshot_json};
+use crate::report::html::{
+    render_diff_html, render_snapshot_html, write_diff_html, write_snapshot_html,
+};
+use crate::report::json::{
+    render_diff_json, render_snapshot_json, write_diff_json, write_snapshot_json,
+};
 use crate::report::table::{render_diff_table, render_snapshot_table};
 use crate::report::OutputFormat;
 use crate::snapshot::{diff_snapshots, load_diff_report, load_snapshot, save_snapshot, DiffReport};
@@ -332,8 +336,9 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
         .with_context(|| format!("Failed to load baseline '{}'", args.baseline.display()))?;
 
     let current = if let Some(target_path) = &args.target {
-        load_snapshot(target_path)
-            .with_context(|| format!("Failed to load target snapshot '{}'", target_path.display()))?
+        load_snapshot(target_path).with_context(|| {
+            format!("Failed to load target snapshot '{}'", target_path.display())
+        })?
     } else {
         acquire_snapshot(&args.source, false)
     };
@@ -475,7 +480,11 @@ mod tests {
             Commands::Scan(args) => {
                 assert_eq!(
                     args.source.collectors,
-                    vec![Category::RunKeys, Category::Ifeo, Category::BrowserExtensions]
+                    vec![
+                        Category::RunKeys,
+                        Category::Ifeo,
+                        Category::BrowserExtensions
+                    ]
                 );
                 assert_eq!(args.min_risk, RiskLevel::High);
                 assert!(args.only_unsigned);

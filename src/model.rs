@@ -392,11 +392,7 @@ impl PersistenceEntry {
     }
 
     /// Creates a new unverified entry with default `Clean` risk prior to enrichment.
-    pub fn new(
-        category: Category,
-        location: impl Into<String>,
-        name: impl Into<String>,
-    ) -> Self {
+    pub fn new(category: Category, location: impl Into<String>, name: impl Into<String>) -> Self {
         let location = location.into();
         let name = name.into();
         let id = Self::make_id(category, &location, &name);
@@ -567,8 +563,14 @@ mod tests {
     fn parses_category_and_risk_level_aliases() {
         assert_eq!("run-keys".parse::<Category>().unwrap(), Category::RunKeys);
         assert_eq!("runonce".parse::<Category>().unwrap(), Category::RunKeys);
-        assert_eq!("startup".parse::<Category>().unwrap(), Category::StartupFolders);
-        assert_eq!("tasks".parse::<Category>().unwrap(), Category::ScheduledTasks);
+        assert_eq!(
+            "startup".parse::<Category>().unwrap(),
+            Category::StartupFolders
+        );
+        assert_eq!(
+            "tasks".parse::<Category>().unwrap(),
+            Category::ScheduledTasks
+        );
         assert_eq!("services".parse::<Category>().unwrap(), Category::Services);
         assert_eq!("winlogon".parse::<Category>().unwrap(), Category::Winlogon);
         assert_eq!("ifeo".parse::<Category>().unwrap(), Category::Ifeo);
@@ -594,7 +596,9 @@ mod tests {
         let id2 = PersistenceEntry::make_id(Category::RunKeys, r"hklm\software\run ", " myapp ");
         assert_eq!(id1, id2);
 
-        assert!(SignatureInfo::publisher_is_microsoft("Microsoft Corporation"));
+        assert!(SignatureInfo::publisher_is_microsoft(
+            "Microsoft Corporation"
+        ));
         assert!(SignatureInfo::publisher_is_microsoft("Microsoft Windows"));
         assert!(!SignatureInfo::publisher_is_microsoft("Contoso Ltd."));
     }

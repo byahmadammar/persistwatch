@@ -51,10 +51,11 @@ impl Collector for IfeoCollector {
 
         for &(base_subkey, arch_label) in IFEO_SUBKEYS {
             let base_loc = format_reg_path(RegHive::Hklm, base_subkey);
-            let subkeys = match ctx
-                .registry
-                .enum_subkeys(RegHive::Hklm, base_subkey, RegView::View64)
-            {
+            let subkeys = match ctx.registry.enum_subkeys(
+                RegHive::Hklm,
+                base_subkey,
+                RegView::View64,
+            ) {
                 RegReadResult::Ok(keys) => keys,
                 RegReadResult::NotFound => continue,
                 RegReadResult::AccessDenied => {
@@ -89,12 +90,10 @@ impl Collector for IfeoCollector {
                 let is_accessibility = is_accessibility_binary(&target_exe);
 
                 // 1. Classic IFEO Debugger hijack
-                if let RegReadResult::Ok(val) = ctx.registry.get_value(
-                    RegHive::Hklm,
-                    &target_key,
-                    "Debugger",
-                    RegView::View64,
-                ) {
+                if let RegReadResult::Ok(val) =
+                    ctx.registry
+                        .get_value(RegHive::Hklm, &target_key, "Debugger", RegView::View64)
+                {
                     if let Some(raw_dbg) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                         let parsed = parse_command_line(raw_dbg, ctx.env);
                         let mut entry = PersistenceEntry::new(

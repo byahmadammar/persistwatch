@@ -5,7 +5,9 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::collectors::CollectorConfig;
 use crate::engine::{run_scan_with_providers, HostIdentity};
-use crate::model::{Category, FileEvidence, PersistenceEntry, ScanSnapshot, SignatureInfo, SignatureStatus};
+use crate::model::{
+    Category, FileEvidence, PersistenceEntry, ScanSnapshot, SignatureInfo, SignatureStatus,
+};
 use crate::path_util::EnvMap;
 use crate::registry::{InMemoryRegistry, RegHive, RegValue};
 use crate::risk::evaluate_all;
@@ -121,7 +123,9 @@ pub fn generate_demo_baseline(config: &CollectorConfig) -> ScanSnapshot {
         RegHive::Hklm,
         r"SYSTEM\CurrentControlSet\Services\EventLog",
         "ImagePath",
-        RegValue::ExpandString(r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted".to_string()),
+        RegValue::ExpandString(
+            r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted".to_string(),
+        ),
     );
     reg.set_value(
         RegHive::Hklm,
@@ -206,9 +210,7 @@ pub fn generate_demo_current(config: &CollectorConfig) -> ScanSnapshot {
         RegHive::Hkcu,
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
         "!CloudSyncHelper",
-        RegValue::String(
-            r#"rundll32.exe "C:\Users\Public\sync_helper.dll",DllMain"#.to_string(),
-        ),
+        RegValue::String(r#"rundll32.exe "C:\Users\Public\sync_helper.dll",DllMain"#.to_string()),
     );
 
     // Services (clean WinDefend + EventLog + suspicious svchost ServiceDll!)
@@ -248,7 +250,9 @@ pub fn generate_demo_current(config: &CollectorConfig) -> ScanSnapshot {
         RegHive::Hklm,
         r"SYSTEM\CurrentControlSet\Services\EventLog",
         "ImagePath",
-        RegValue::ExpandString(r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted".to_string()),
+        RegValue::ExpandString(
+            r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted".to_string(),
+        ),
     );
     reg.set_value(
         RegHive::Hklm,
@@ -503,10 +507,15 @@ fn add_synthetic_fs_entries(
             r"C:\Users\Analyst\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
             "TeamsLauncher.lnk",
         );
-        clean_lnk.command = Some(r"C:\Program Files\Microsoft\Teams\teams.exe --minimized".to_string());
+        clean_lnk.command =
+            Some(r"C:\Program Files\Microsoft\Teams\teams.exe --minimized".to_string());
         clean_lnk.target_path = Some(r"C:\Program Files\Microsoft\Teams\teams.exe".to_string());
-        clean_lnk.metadata.insert("startup_scope".to_string(), "User".to_string());
-        clean_lnk.metadata.insert("item_type".to_string(), "Shortcut (.lnk)".to_string());
+        clean_lnk
+            .metadata
+            .insert("startup_scope".to_string(), "User".to_string());
+        clean_lnk
+            .metadata
+            .insert("item_type".to_string(), "Shortcut (.lnk)".to_string());
         clean_lnk.evidence = Some(mk_ev(
             r"C:\Program Files\Microsoft\Teams\teams.exe",
             "88aabbccddeeff00112233445566778899aabbccddeeff001122334455667788",
@@ -530,8 +539,12 @@ fn add_synthetic_fs_entries(
                     .to_string(),
             );
             bad_vbs.target_path.clone_from(&bad_vbs.command);
-            bad_vbs.metadata.insert("startup_scope".to_string(), "User".to_string());
-            bad_vbs.metadata.insert("item_type".to_string(), "Direct File".to_string());
+            bad_vbs
+                .metadata
+                .insert("startup_scope".to_string(), "User".to_string());
+            bad_vbs
+                .metadata
+                .insert("item_type".to_string(), "Direct File".to_string());
             bad_vbs.evidence = Some(mk_ev(
                 bad_vbs.target_path.as_deref().unwrap_or(""),
                 "99aabbccddeeff00112233445566778899aabbccddeeff001122334455667788",
@@ -554,9 +567,16 @@ fn add_synthetic_fs_entries(
         );
         clean_task.command = Some(r"C:\Windows\System32\sc.exe start wuauserv".to_string());
         clean_task.target_path = Some(r"C:\Windows\System32\sc.exe".to_string());
-        clean_task.metadata.insert("triggers".to_string(), "BootTrigger, TimeTrigger".to_string());
-        clean_task.metadata.insert("principal_user".to_string(), "S-1-5-18".to_string());
-        clean_task.metadata.insert("task_hidden".to_string(), "false".to_string());
+        clean_task.metadata.insert(
+            "triggers".to_string(),
+            "BootTrigger, TimeTrigger".to_string(),
+        );
+        clean_task
+            .metadata
+            .insert("principal_user".to_string(), "S-1-5-18".to_string());
+        clean_task
+            .metadata
+            .insert("task_hidden".to_string(), "false".to_string());
         clean_task.evidence = Some(mk_ev(
             r"C:\Windows\System32\sc.exe",
             "aaaabbccddeeff00112233445566778899aabbccddeeff001122334455667788",
@@ -579,13 +599,21 @@ fn add_synthetic_fs_entries(
                 r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoP -W Hidden -Enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA"
                     .to_string(),
             );
-            evil_task.target_path = Some(
-                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string(),
+            evil_task.target_path =
+                Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string());
+            evil_task.metadata.insert(
+                "triggers".to_string(),
+                "LogonTrigger, TimeTrigger".to_string(),
             );
-            evil_task.metadata.insert("triggers".to_string(), "LogonTrigger, TimeTrigger".to_string());
-            evil_task.metadata.insert("principal_user".to_string(), "S-1-5-18".to_string());
-            evil_task.metadata.insert("run_level".to_string(), "HighestAvailable".to_string());
-            evil_task.metadata.insert("task_hidden".to_string(), "true".to_string());
+            evil_task
+                .metadata
+                .insert("principal_user".to_string(), "S-1-5-18".to_string());
+            evil_task
+                .metadata
+                .insert("run_level".to_string(), "HighestAvailable".to_string());
+            evil_task
+                .metadata
+                .insert("task_hidden".to_string(), "true".to_string());
             evil_task.evidence = Some(mk_ev(
                 r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
                 "bbbabbccddeeff00112233445566778899aabbccddeeff001122334455667788",
@@ -611,9 +639,15 @@ fn add_synthetic_fs_entries(
                 .to_string(),
         );
         clean_ext.command.clone_from(&clean_ext.target_path);
-        clean_ext.metadata.insert("browser".to_string(), "Google Chrome".to_string());
-        clean_ext.metadata.insert("profile".to_string(), "Default".to_string());
-        clean_ext.metadata.insert("extension_version".to_string(), "1.61.2".to_string());
+        clean_ext
+            .metadata
+            .insert("browser".to_string(), "Google Chrome".to_string());
+        clean_ext
+            .metadata
+            .insert("profile".to_string(), "Default".to_string());
+        clean_ext
+            .metadata
+            .insert("extension_version".to_string(), "1.61.2".to_string());
         clean_ext.metadata.insert(
             "update_url".to_string(),
             "https://clients2.google.com/service/update2/crx".to_string(),
@@ -641,9 +675,15 @@ fn add_synthetic_fs_entries(
                     .to_string(),
             );
             bad_ext.command.clone_from(&bad_ext.target_path);
-            bad_ext.metadata.insert("browser".to_string(), "Microsoft Edge".to_string());
-            bad_ext.metadata.insert("profile".to_string(), "Default".to_string());
-            bad_ext.metadata.insert("extension_version".to_string(), "2.0.1".to_string());
+            bad_ext
+                .metadata
+                .insert("browser".to_string(), "Microsoft Edge".to_string());
+            bad_ext
+                .metadata
+                .insert("profile".to_string(), "Default".to_string());
+            bad_ext
+                .metadata
+                .insert("extension_version".to_string(), "2.0.1".to_string());
             bad_ext.metadata.insert(
                 "update_url".to_string(),
                 "https://cdn-pdfsync.example/updates.xml".to_string(),

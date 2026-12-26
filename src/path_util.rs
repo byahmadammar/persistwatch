@@ -53,7 +53,10 @@ impl EnvMap {
     /// Builds a clean synthetic Windows environment anchored under a root prefix
     /// (ideal for offline image auditing and unit tests).
     pub fn for_root(root: &Path) -> Self {
-        let root_str = root.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+        let root_str = root
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string();
         let sep = if cfg!(windows) { "\\" } else { "/" };
         let join = |sub: &str| format!("{root_str}{sep}{sub}");
 
@@ -72,10 +75,7 @@ impl EnvMap {
             "LOCALAPPDATA".to_string(),
             join(&format!("Users{sep}User{sep}AppData{sep}Local")),
         );
-        vars.insert(
-            "USERPROFILE".to_string(),
-            join(&format!("Users{sep}User")),
-        );
+        vars.insert("USERPROFILE".to_string(), join(&format!("Users{sep}User")));
         Self { vars }
     }
 
@@ -525,10 +525,7 @@ mod tests {
             env.expand(r"%systemroot%\System32\cmd.exe"),
             r"C:\Windows\System32\cmd.exe"
         );
-        assert_eq!(
-            env.expand(r"%UNKNOWN%\foo.exe"),
-            r"%UNKNOWN%\foo.exe"
-        );
+        assert_eq!(env.expand(r"%UNKNOWN%\foo.exe"), r"%UNKNOWN%\foo.exe");
     }
 
     #[test]
@@ -556,7 +553,10 @@ mod tests {
     fn parses_quoted_and_unquoted_command_lines() {
         let env = test_env();
 
-        let p1 = parse_command_line(r#""%ProgramFiles%\Contoso App\agent.exe" --daemon -v"#, &env);
+        let p1 = parse_command_line(
+            r#""%ProgramFiles%\Contoso App\agent.exe" --daemon -v"#,
+            &env,
+        );
         assert_eq!(p1.executable, r"C:\Program Files\Contoso App\agent.exe");
         assert_eq!(p1.arguments.as_deref(), Some("--daemon -v"));
         assert!(p1.hosted_target.is_none());

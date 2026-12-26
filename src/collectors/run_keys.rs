@@ -1,7 +1,9 @@
 //! Collector for Windows Registry `Run`, `RunOnce`, `RunOnceEx`, and
 //! `Policies\Explorer\Run` keys across HKLM, HKCU, and `WOW6432Node`.
 
-use crate::collectors::{read_startup_approved_disabled, Collector, CollectorContext, CollectorOutput};
+use crate::collectors::{
+    read_startup_approved_disabled, Collector, CollectorContext, CollectorOutput,
+};
 use crate::model::{Category, CollectorWarning, PersistenceEntry};
 use crate::path_util::{parse_command_line, strip_runonce_prefix};
 use crate::registry::{format_reg_path, RegHive, RegReadResult, RegView};
@@ -213,7 +215,8 @@ impl Collector for RunKeysCollector {
                         let child_subkey = format!(r"{}\{child}", spec.subkey);
                         let child_loc = format_reg_path(spec.hive, &child_subkey);
                         if let RegReadResult::Ok(child_vals) =
-                            ctx.registry.enum_values(spec.hive, &child_subkey, spec.view)
+                            ctx.registry
+                                .enum_values(spec.hive, &child_subkey, spec.view)
                         {
                             for (val_name, val_data) in child_vals {
                                 if val_name.is_empty() {
@@ -360,7 +363,10 @@ mod tests {
             Some(r"C:\Users\Public\payload.dll")
         );
         assert_eq!(
-            updater.metadata.get("runonce_defer_delete").map(String::as_str),
+            updater
+                .metadata
+                .get("runonce_defer_delete")
+                .map(String::as_str),
             Some("true")
         );
 

@@ -38,10 +38,12 @@ pub fn compute_sha256(path: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; HASH_BUF_SIZE];
     loop {
-        let n = file.read(&mut buf).map_err(|source| PersistWatchError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|source| PersistWatchError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
         if n == 0 {
             break;
         }

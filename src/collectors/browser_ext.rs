@@ -16,10 +16,7 @@ use crate::registry::{format_reg_path, RegHive, RegReadResult, RegView};
 const CHROMIUM_BROWSERS: &[(&str, &[&str])] = &[
     ("Google Chrome", &["Google", "Chrome", "User Data"]),
     ("Microsoft Edge", &["Microsoft", "Edge", "User Data"]),
-    (
-        "Brave",
-        &["BraveSoftware", "Brave-Browser", "User Data"],
-    ),
+    ("Brave", &["BraveSoftware", "Brave-Browser", "User Data"]),
     ("Vivaldi", &["Vivaldi", "User Data"]),
 ];
 
@@ -262,9 +259,7 @@ fn collect_chromium_extensions_dir(
         entry
             .metadata
             .insert("profile".to_string(), profile.to_string());
-        entry
-            .metadata
-            .insert("extension_id".to_string(), ext_id);
+        entry.metadata.insert("extension_id".to_string(), ext_id);
         entry
             .metadata
             .insert("extension_name".to_string(), resolved_name);
@@ -364,18 +359,12 @@ fn collect_firefox_profiles(
                 continue;
             }
 
-            let active = addon
-                .get("active")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let active = addon.get("active").and_then(Value::as_bool).unwrap_or(true);
             if !active && !include_disabled {
                 continue;
             }
 
-            let ext_id = addon
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
+            let ext_id = addon.get("id").and_then(Value::as_str).unwrap_or("unknown");
             let ext_name = addon
                 .get("defaultLocale")
                 .and_then(|d| d.get("name"))
@@ -465,13 +454,14 @@ fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOu
                 RegReadResult::Ok(v) => v.as_str().map(ToOwned::to_owned),
                 _ => None,
             };
-            let update_url = match ctx
-                .registry
-                .get_value(hive, &ext_key, "update_url", RegView::View64)
-            {
-                RegReadResult::Ok(v) => v.as_str().map(ToOwned::to_owned),
-                _ => None,
-            };
+            let update_url =
+                match ctx
+                    .registry
+                    .get_value(hive, &ext_key, "update_url", RegView::View64)
+                {
+                    RegReadResult::Ok(v) => v.as_str().map(ToOwned::to_owned),
+                    _ => None,
+                };
 
             let mut entry = PersistenceEntry::new(
                 Category::BrowserExtensions,
@@ -483,12 +473,11 @@ fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOu
             entry
                 .metadata
                 .insert("browser".to_string(), browser.to_string());
-            entry
-                .metadata
-                .insert("extension_id".to_string(), ext_id);
-            entry
-                .metadata
-                .insert("registry_external_extension".to_string(), "true".to_string());
+            entry.metadata.insert("extension_id".to_string(), ext_id);
+            entry.metadata.insert(
+                "registry_external_extension".to_string(),
+                "true".to_string(),
+            );
             if let Some(url) = update_url {
                 if !is_official_store_url(&url) {
                     entry
@@ -543,7 +532,11 @@ fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOu
     }
 }
 
-fn resolve_chromium_i18n(raw_name: &str, version_dir: &Path, default_locale: Option<&str>) -> String {
+fn resolve_chromium_i18n(
+    raw_name: &str,
+    version_dir: &Path,
+    default_locale: Option<&str>,
+) -> String {
     let Some(inner) = raw_name
         .strip_prefix("__MSG_")
         .and_then(|s| s.strip_suffix("__"))
@@ -701,7 +694,9 @@ mod tests {
         let chrome = out
             .entries
             .iter()
-            .find(|e| e.metadata.get("extension_id").map(String::as_str) == Some("abcdefghijklmnop"))
+            .find(|e| {
+                e.metadata.get("extension_id").map(String::as_str) == Some("abcdefghijklmnop")
+            })
             .unwrap();
         assert_eq!(
             chrome.metadata.get("extension_name").map(String::as_str),

@@ -3,9 +3,7 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs, Wrap,
-};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs, Wrap};
 use ratatui::Frame;
 
 use crate::model::{Category, RiskLevel, SignatureStatus};
@@ -134,7 +132,10 @@ fn render_tabs(frame: &mut Frame, app: &TuiApp, area: Rect) {
     for (idx, cat) in Category::all().iter().enumerate() {
         let tab_num = idx + 2;
         let count = app.tab_count(idx + 1);
-        titles.push(Line::from(format!("{tab_num}:{} ({count})", cat.short_label())));
+        titles.push(Line::from(format!(
+            "{tab_num}:{} ({count})",
+            cat.short_label()
+        )));
     }
 
     let tabs = Tabs::new(titles)
@@ -413,7 +414,10 @@ fn render_inspector(frame: &mut Frame, app: &TuiApp, area: Rect) {
     }
 
     lines.push(kv_line("Category", e.category.display_name()));
-    lines.push(kv_line("Enabled", if e.enabled { "Yes" } else { "No (Disabled)" }));
+    lines.push(kv_line(
+        "Enabled",
+        if e.enabled { "Yes" } else { "No (Disabled)" },
+    ));
     lines.push(kv_line("Location", &e.location));
 
     if let Some(cmd) = &e.command {
@@ -466,7 +470,10 @@ fn render_inspector(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 let before = fc.before.as_deref().unwrap_or("<none>");
                 let after = fc.after.as_deref().unwrap_or("<none>");
                 lines.push(Line::from(vec![
-                    Span::styled(format!("Δ {}: ", fc.field), Style::default().fg(Color::Yellow)),
+                    Span::styled(
+                        format!("Δ {}: ", fc.field),
+                        Style::default().fg(Color::Yellow),
+                    ),
                     Span::styled(before.to_string(), Style::default().fg(Color::Red)),
                     Span::raw(" → "),
                     Span::styled(after.to_string(), Style::default().fg(Color::Green)),
@@ -475,7 +482,10 @@ fn render_inspector(frame: &mut Frame, app: &TuiApp, area: Rect) {
             for h in &d.diff_risk_hints {
                 lines.push(Line::from(vec![
                     Span::styled(format!("[{}] ", h.severity.label()), risk_style(h.severity)),
-                    Span::styled(h.title.clone(), Style::default().add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        h.title.clone(),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
                 ]));
                 lines.push(Line::from(Span::styled(
                     format!("  {}", h.description),
@@ -528,7 +538,11 @@ fn render_inspector(frame: &mut Frame, app: &TuiApp, area: Rect) {
 }
 
 fn render_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
-    let diff_hint = if app.diff.is_some() { " | d:DiffOnly" } else { "" };
+    let diff_hint = if app.diff.is_some() {
+        " | d:DiffOnly"
+    } else {
+        ""
+    };
     let text = format!(
         " ↑↓/jk:Move | Tab/1-8:Category | /:Search | r:Risk | u:Unsigned{diff_hint} | s:Sort | J/K:Scroll | w:Warnings | ?:Help | q:Quit"
     );
@@ -551,11 +565,23 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         kv_line("g / G", "Jump to first / last entry"),
         kv_line("J / K or PgDn/PgUp", "Scroll forensic inspector panel"),
         kv_line("Tab / ← → / 1-8", "Switch persistence category tab"),
-        kv_line("/", "Live search (name, path, command, SHA-256, publisher, MITRE)"),
-        kv_line("r", "Cycle minimum risk filter (CLEAN → LOW → MED → HIGH → CRIT)"),
+        kv_line(
+            "/",
+            "Live search (name, path, command, SHA-256, publisher, MITRE)",
+        ),
+        kv_line(
+            "r",
+            "Cycle minimum risk filter (CLEAN → LOW → MED → HIGH → CRIT)",
+        ),
         kv_line("u", "Toggle unsigned / invalid / missing targets only"),
-        kv_line("d", "Toggle baseline diff changes only (when baseline loaded)"),
-        kv_line("s", "Cycle sort order (Risk, Category, Name, Age, Signature)"),
+        kv_line(
+            "d",
+            "Toggle baseline diff changes only (when baseline loaded)",
+        ),
+        kv_line(
+            "s",
+            "Cycle sort order (Risk, Category, Name, Age, Signature)",
+        ),
         kv_line("w", "View collector warnings (e.g., Access Denied keys)"),
         kv_line("Esc", "Clear active filters or close modal"),
         kv_line("q / Ctrl+C", "Exit PersistWatch"),
@@ -575,7 +601,9 @@ fn render_warnings_modal(frame: &mut Frame, app: &TuiApp, area: Rect) {
     let popup = centered_rect(72, 65, area);
     frame.render_widget(Clear, popup);
     let lines: Vec<Line> = if app.snapshot.warnings.is_empty() {
-        vec![Line::from("No collector warnings were recorded during this scan.")]
+        vec![Line::from(
+            "No collector warnings were recorded during this scan.",
+        )]
     } else {
         app.snapshot
             .warnings
@@ -586,7 +614,10 @@ fn render_warnings_modal(frame: &mut Frame, app: &TuiApp, area: Rect) {
                         format!("[{}] ", w.category.short_label()),
                         Style::default().fg(Color::Yellow),
                     ),
-                    Span::styled(format!("{}: ", w.location), Style::default().fg(Color::White)),
+                    Span::styled(
+                        format!("{}: ", w.location),
+                        Style::default().fg(Color::White),
+                    ),
                     Span::styled(w.message.clone(), Style::default().fg(Color::Gray)),
                 ])
             })

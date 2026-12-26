@@ -76,9 +76,10 @@ impl Collector for ScheduledTasksCollector {
                 Err(err) => {
                     out.warnings.push(CollectorWarning {
                         category: Category::ScheduledTasks,
-                        location: err
-                            .path()
-                            .map_or_else(|| tasks_root.display().to_string(), |p| p.display().to_string()),
+                        location: err.path().map_or_else(
+                            || tasks_root.display().to_string(),
+                            |p| p.display().to_string(),
+                        ),
                         message: format!("Unable to read Tasks entry: {err}"),
                     });
                     continue;
@@ -200,10 +201,8 @@ fn populate_task_metadata(
         .insert("triggers".to_string(), triggers_summary.to_string());
     pe.metadata
         .insert("task_hidden".to_string(), parsed.hidden.to_string());
-    pe.metadata.insert(
-        "task_xml_file".to_string(),
-        xml_path.display().to_string(),
-    );
+    pe.metadata
+        .insert("task_xml_file".to_string(), xml_path.display().to_string());
     if let Some(author) = &parsed.author {
         pe.metadata.insert("author".to_string(), author.clone());
     }
@@ -212,8 +211,7 @@ fn populate_task_metadata(
             .insert("principal_user".to_string(), user.clone());
     }
     if let Some(level) = &parsed.principal_run_level {
-        pe.metadata
-            .insert("run_level".to_string(), level.clone());
+        pe.metadata.insert("run_level".to_string(), level.clone());
     }
 }
 
@@ -517,7 +515,10 @@ mod tests {
         assert_eq!(out.entries[0].name, "TelemetrySync");
         assert_eq!(out.entries[0].location, r"\Custom");
         assert_eq!(
-            out.entries[0].metadata.get("task_hidden").map(String::as_str),
+            out.entries[0]
+                .metadata
+                .get("task_hidden")
+                .map(String::as_str),
             Some("true")
         );
     }

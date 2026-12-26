@@ -83,17 +83,15 @@ mod windows_impl {
     use std::path::Path;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE,
-    };
-    use windows_sys::Win32::Security::Cryptography::{
-        CertGetNameStringW, CERT_NAME_ISSUER_FLAG, CERT_NAME_SIMPLE_DISPLAY_TYPE,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Cryptography::Catalog::{
         CryptCATAdminAcquireContext, CryptCATAdminAcquireContext2,
         CryptCATAdminCalcHashFromFileHandle2, CryptCATAdminEnumCatalogFromHash,
         CryptCATAdminReleaseCatalogContext, CryptCATAdminReleaseContext,
         CryptCATCatalogInfoFromContext, CATALOG_INFO,
+    };
+    use windows_sys::Win32::Security::Cryptography::{
+        CertGetNameStringW, CERT_NAME_ISSUER_FLAG, CERT_NAME_SIMPLE_DISPLAY_TYPE,
     };
     use windows_sys::Win32::Security::WinTrust::{
         WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
@@ -358,10 +356,7 @@ mod windows_impl {
         }
     }
 
-    fn close_wintrust_state(
-        trust_data: &mut WINTRUST_DATA,
-        action: &mut windows_sys::core::GUID,
-    ) {
+    fn close_wintrust_state(trust_data: &mut WINTRUST_DATA, action: &mut windows_sys::core::GUID) {
         if !trust_data.hWVTStateData.is_null() {
             trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
             // SAFETY: Releases provider state allocated by `WTD_STATEACTION_VERIFY`.
@@ -463,7 +458,10 @@ mod windows_impl {
             .as_deref()
             .is_some_and(SignatureInfo::publisher_is_microsoft);
         let error_detail = if status == SignatureStatus::Error {
-            Some(format!("WinVerifyTrust returned 0x{:08X}", status_code as u32))
+            Some(format!(
+                "WinVerifyTrust returned 0x{:08X}",
+                status_code as u32
+            ))
         } else {
             None
         };

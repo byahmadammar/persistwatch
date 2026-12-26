@@ -16,14 +16,7 @@ const WINLOGON_NOTIFY_SUBKEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify";
 
 const HKLM_WINLOGON_VALUES: &[&str] = &[
-    "Shell",
-    "Userinit",
-    "VmApplet",
-    "Taskman",
-    "AppSetup",
-    "GinaDLL",
-    "UIHost",
-    "System",
+    "Shell", "Userinit", "VmApplet", "Taskman", "AppSetup", "GinaDLL", "UIHost", "System",
     "MPNotify",
 ];
 
@@ -185,7 +178,11 @@ fn collect_winlogon_key(
                     let is_default = if is_hkcu_override {
                         false
                     } else {
-                        is_standard_winlogon_item(val_name, &parsed.executable, ctx.env.system_root())
+                        is_standard_winlogon_item(
+                            val_name,
+                            &parsed.executable,
+                            ctx.env.system_root(),
+                        )
                     };
 
                     if is_hkcu_override {
@@ -199,9 +196,10 @@ fn collect_winlogon_key(
                             .insert("winlogon_non_default".to_string(), "true".to_string());
                     }
                     if multi_count > 1 {
-                        entry
-                            .metadata
-                            .insert("winlogon_chained_entries".to_string(), multi_count.to_string());
+                        entry.metadata.insert(
+                            "winlogon_chained_entries".to_string(),
+                            multi_count.to_string(),
+                        );
                     }
 
                     out.entries.push(entry);
@@ -238,18 +236,20 @@ fn collect_winlogon_key(
 }
 
 fn is_standard_winlogon_item(value_name: &str, resolved_exe: &str, system_root: &str) -> bool {
-    let norm_root = system_root.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let norm_root = system_root
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
     let lower_exe = resolved_exe.to_ascii_lowercase();
     let basename = file_name_lower(resolved_exe);
 
     match value_name {
         "Shell" => {
             basename == "explorer.exe"
-                && (lower_exe == format!(r"{norm_root}\explorer.exe") || lower_exe == "explorer.exe")
+                && (lower_exe == format!(r"{norm_root}\explorer.exe")
+                    || lower_exe == "explorer.exe")
         }
         "Userinit" => {
-            basename == "userinit.exe"
-                && lower_exe == format!(r"{norm_root}\system32\userinit.exe")
+            basename == "userinit.exe" && lower_exe == format!(r"{norm_root}\system32\userinit.exe")
         }
         "VmApplet" => basename == "rundll32.exe" || basename == "control.exe",
         "UIHost" => basename == "logonui.exe",

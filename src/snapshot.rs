@@ -165,11 +165,8 @@ pub fn diff_snapshots(
         .iter()
         .map(|e| (e.id.as_str(), e))
         .collect();
-    let curr_map: BTreeMap<&str, &PersistenceEntry> = current
-        .entries
-        .iter()
-        .map(|e| (e.id.as_str(), e))
-        .collect();
+    let curr_map: BTreeMap<&str, &PersistenceEntry> =
+        current.entries.iter().map(|e| (e.id.as_str(), e)).collect();
 
     let mut summary = DiffSummary::default();
     let mut items = Vec::new();
@@ -200,9 +197,7 @@ pub fn diff_snapshots(
                 )];
                 diff_hints.sort_by_key(|a| std::cmp::Reverse(a.severity));
 
-                let effective_risk = curr
-                    .risk_level
-                    .max(diff_hints[0].severity);
+                let effective_risk = curr.risk_level.max(diff_hints[0].severity);
                 if effective_risk >= RiskLevel::High {
                     summary.high_or_critical_changes += 1;
                 }
@@ -466,7 +461,10 @@ fn compare_entries(
                 before: bv.cloned(),
                 after: cv.cloned(),
             });
-            if matches!(key, "service_dll" | "failure_command" | "permissions" | "update_url") {
+            if matches!(
+                key,
+                "service_dll" | "failure_command" | "permissions" | "update_url"
+            ) {
                 hints.push(RiskHint::new(
                     "DIFF_SECURITY_METADATA_CHANGED",
                     RiskLevel::High,
@@ -478,7 +476,11 @@ fn compare_entries(
         }
     }
 
-    hints.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.code.cmp(&b.code)));
+    hints.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.code.cmp(&b.code))
+    });
     hints.dedup_by(|a, b| a.code == b.code);
 
     (changes, hints)
@@ -490,7 +492,12 @@ mod tests {
     use crate::model::{FileEvidence, SignatureInfo};
     use tempfile::TempDir;
 
-    fn sample_entry(name: &str, hash: &str, sig: SignatureStatus, pub_name: Option<&str>) -> PersistenceEntry {
+    fn sample_entry(
+        name: &str,
+        hash: &str,
+        sig: SignatureStatus,
+        pub_name: Option<&str>,
+    ) -> PersistenceEntry {
         let mut e = PersistenceEntry::new(
             Category::RunKeys,
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
@@ -589,7 +596,12 @@ mod tests {
             "admin",
             "live",
             Category::all().to_vec(),
-            vec![sample_entry("AppA", "abcd", SignatureStatus::Valid, Some("Vendor"))],
+            vec![sample_entry(
+                "AppA",
+                "abcd",
+                SignatureStatus::Valid,
+                Some("Vendor"),
+            )],
             vec![],
         );
 

@@ -98,9 +98,9 @@ impl TuiApp {
             .cloned()
             .map(|entry| {
                 let d = diff_map.remove(&entry.id);
-                let effective_risk = d
-                    .as_ref()
-                    .map_or(entry.risk_level, |di| di.effective_risk.max(entry.risk_level));
+                let effective_risk = d.as_ref().map_or(entry.risk_level, |di| {
+                    di.effective_risk.max(entry.risk_level)
+                });
                 DisplayRow {
                     entry,
                     diff: d,
@@ -157,7 +157,10 @@ impl TuiApp {
         if tab_idx == 0 {
             self.all_rows.len()
         } else if let Some(&cat) = Category::all().get(tab_idx - 1) {
-            self.all_rows.iter().filter(|r| r.entry.category == cat).count()
+            self.all_rows
+                .iter()
+                .filter(|r| r.entry.category == cat)
+                .count()
         } else {
             0
         }
@@ -216,9 +219,7 @@ impl TuiApp {
                     }
                 }
                 if self.only_diff_changes {
-                    let is_changed = row
-                        .diff_kind()
-                        .is_some_and(|k| k != DiffKind::Unchanged);
+                    let is_changed = row.diff_kind().is_some_and(|k| k != DiffKind::Unchanged);
                     if !is_changed {
                         return false;
                     }
@@ -364,7 +365,8 @@ impl TuiApp {
             }
             KeyCode::End | KeyCode::Char('G') => {
                 if !self.filtered_indices.is_empty() {
-                    self.table_state.select(Some(self.filtered_indices.len() - 1));
+                    self.table_state
+                        .select(Some(self.filtered_indices.len() - 1));
                     self.detail_scroll = 0;
                 }
             }

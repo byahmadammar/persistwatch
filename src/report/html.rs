@@ -54,13 +54,21 @@ pub fn render_snapshot_html(snapshot: &ScanSnapshot, diff: Option<&DiffReport>) 
     write_meta_item(
         &mut html,
         "Captured (UTC)",
-        &snapshot.captured_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        &snapshot
+            .captured_at
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string(),
     );
     let _ = writeln!(html, "</section>");
 
     // Summary KPI cards
     let _ = writeln!(html, "<section class=\"cards\">");
-    write_kpi_card(&mut html, "Total Entries", snapshot.summary.total_entries, "neutral");
+    write_kpi_card(
+        &mut html,
+        "Total Entries",
+        snapshot.summary.total_entries,
+        "neutral",
+    );
     write_kpi_card(&mut html, "Critical", snapshot.summary.critical, "critical");
     write_kpi_card(&mut html, "High", snapshot.summary.high, "high");
     write_kpi_card(&mut html, "Medium", snapshot.summary.medium, "medium");
@@ -72,7 +80,12 @@ pub fn render_snapshot_html(snapshot: &ScanSnapshot, diff: Option<&DiffReport>) 
         snapshot.summary.unsigned_or_untrusted,
         "high",
     );
-    write_kpi_card(&mut html, "Missing Files", snapshot.summary.missing_files, "medium");
+    write_kpi_card(
+        &mut html,
+        "Missing Files",
+        snapshot.summary.missing_files,
+        "medium",
+    );
     let _ = writeln!(html, "</section>");
 
     // Optional Baseline Diff Summary & Table
@@ -81,7 +94,10 @@ pub fn render_snapshot_html(snapshot: &ScanSnapshot, diff: Option<&DiffReport>) 
     }
 
     // Category Breakdown pills
-    let _ = writeln!(html, "<section class=\"panel\"><h2>Category Breakdown</h2><div class=\"cat-grid\">");
+    let _ = writeln!(
+        html,
+        "<section class=\"panel\"><h2>Category Breakdown</h2><div class=\"cat-grid\">"
+    );
     for cat in Category::all() {
         let count = snapshot
             .summary
@@ -246,7 +262,10 @@ pub fn write_diff_html(path: &Path, diff: &DiffReport) -> Result<()> {
 }
 
 fn write_diff_section(html: &mut String, diff: &DiffReport) {
-    let _ = writeln!(html, "<section class=\"panel\"><h2>Baseline Diff Summary</h2>");
+    let _ = writeln!(
+        html,
+        "<section class=\"panel\"><h2>Baseline Diff Summary</h2>"
+    );
     let _ = writeln!(html, "<div class=\"cards\">");
     write_kpi_card(html, "Added (+)", diff.summary.added, "high");
     write_kpi_card(html, "Changed (~)", diff.summary.changed, "critical");
@@ -261,7 +280,10 @@ fn write_diff_section(html: &mut String, diff: &DiffReport) {
     let _ = writeln!(html, "</div>");
 
     if diff.items.is_empty() {
-        let _ = writeln!(html, "<p class=\"muted\">No changes detected compared to baseline.</p>");
+        let _ = writeln!(
+            html,
+            "<p class=\"muted\">No changes detected compared to baseline.</p>"
+        );
     } else {
         let _ = writeln!(
             html,
@@ -315,7 +337,9 @@ fn write_diff_section(html: &mut String, diff: &DiffReport) {
 }
 
 fn write_entry_html_row(html: &mut String, entry: &PersistenceEntry) {
-    let sig_status = entry.signature_status().unwrap_or(SignatureStatus::NotApplicable);
+    let sig_status = entry
+        .signature_status()
+        .unwrap_or(SignatureStatus::NotApplicable);
     let sig_cls = if sig_status.is_trusted() {
         "sig-ok"
     } else if sig_status.is_concerning() {
@@ -367,15 +391,16 @@ fn write_entry_html_row(html: &mut String, entry: &PersistenceEntry) {
 
     let _ = writeln!(html, "<td>");
     if let Some(cmd) = &entry.command {
-        let _ = writeln!(html, "<div class=\"cmd\"><code>{}</code></div>", escape_html(cmd));
+        let _ = writeln!(
+            html,
+            "<div class=\"cmd\"><code>{}</code></div>",
+            escape_html(cmd)
+        );
     }
     for hint in &entry.risk_hints {
-        let mitre = hint
-            .mitre_attack
-            .as_deref()
-            .map_or_else(String::new, |m| {
-                format!(" <span class=\"mitre\">{}</span>", escape_html(m))
-            });
+        let mitre = hint.mitre_attack.as_deref().map_or_else(String::new, |m| {
+            format!(" <span class=\"mitre\">{}</span>", escape_html(m))
+        });
         let _ = writeln!(
             html,
             "<div class=\"hint\"><span class=\"pill risk-{}\">{}</span>{} <strong>{}</strong> — {}</div>",
@@ -387,7 +412,10 @@ fn write_entry_html_row(html: &mut String, entry: &PersistenceEntry) {
         );
     }
 
-    let _ = writeln!(html, "<details><summary>Forensic Evidence &amp; Metadata</summary><dl class=\"kv\">");
+    let _ = writeln!(
+        html,
+        "<details><summary>Forensic Evidence &amp; Metadata</summary><dl class=\"kv\">"
+    );
     if let Some(target) = &entry.target_path {
         write_kv(html, "Target Path", target);
     }

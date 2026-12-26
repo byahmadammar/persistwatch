@@ -50,7 +50,8 @@ fn offline_root_scan_is_strictly_read_only_and_hashes_artifacts() {
     let root = dir.path();
 
     // 1. Startup folder script + desktop.ini (which must be ignored)
-    let startup_dir = root.join("Users/User/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup");
+    let startup_dir =
+        root.join("Users/User/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup");
     fs::create_dir_all(&startup_dir).unwrap();
     let script_path = startup_dir.join("auto_beacon.vbs");
     fs::write(&script_path, "WScript.Echo \"beacon\"").unwrap();
@@ -362,7 +363,9 @@ fn cli_end_to_end_snapshot_diff_scan_and_report_workflow() {
         .entries
         .iter()
         .all(|e| e.risk_level >= RiskLevel::High));
-    assert!(fs::read_to_string(&scan_html).unwrap().contains("READ-ONLY AUDIT"));
+    assert!(fs::read_to_string(&scan_html)
+        .unwrap()
+        .contains("READ-ONLY AUDIT"));
 
     // 5. Render offline reports from saved snapshot JSON & diff JSON
     execute(
@@ -378,7 +381,9 @@ fn cli_end_to_end_snapshot_diff_scan_and_report_workflow() {
         .unwrap(),
     )
     .unwrap();
-    assert!(fs::read_to_string(&report_html).unwrap().contains("PersistWatch"));
+    assert!(fs::read_to_string(&report_html)
+        .unwrap()
+        .contains("PersistWatch"));
 
     execute(
         &Cli::try_parse_from([
@@ -430,7 +435,9 @@ fn html_reports_escape_all_untrusted_xss_inputs() {
     let mut entry = PersistenceEntry::new(Category::RunKeys, format!(r"HKCU\Run\{xss}"), xss);
     entry.command = Some(xss.to_string());
     entry.target_path = Some(xss.to_string());
-    entry.metadata.insert("custom_key".to_string(), xss.to_string());
+    entry
+        .metadata
+        .insert("custom_key".to_string(), xss.to_string());
 
     let snap = ScanSnapshot::new(
         Utc::now(),

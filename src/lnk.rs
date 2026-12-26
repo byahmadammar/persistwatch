@@ -311,7 +311,11 @@ pub(crate) mod tests {
     use super::*;
 
     /// Helper to build a valid synthetic MS-SHLLINK byte buffer for unit tests.
-    pub(crate) fn build_test_lnk(target: &str, working_dir: Option<&str>, args: Option<&str>) -> Vec<u8> {
+    pub(crate) fn build_test_lnk(
+        target: &str,
+        working_dir: Option<&str>,
+        args: Option<&str>,
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; 76];
         buf[0..4].copy_from_slice(&LNK_HEADER_SIZE.to_le_bytes());
         buf[4..20].copy_from_slice(&LNK_CLSID);

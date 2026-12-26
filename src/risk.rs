@@ -23,7 +23,11 @@ pub fn evaluate_entry(entry: &mut PersistenceEntry) {
     evaluate_category_rules(entry, &mut hints, &mut score);
 
     // Deterministic hint ordering: highest severity first, then code alphabetically.
-    hints.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.code.cmp(&b.code)));
+    hints.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.code.cmp(&b.code))
+    });
     hints.dedup_by(|a, b| a.code == b.code);
 
     let clamped_score = u8::try_from(score.min(100)).unwrap_or(100);
@@ -152,9 +156,7 @@ fn evaluate_signature_and_file(
                     "Unsigned or untrusted persistence target was created or modified within the last 7 days.",
                     default_mitre,
                 ));
-            } else if !ev.signature.is_microsoft
-                && entry.category != Category::BrowserExtensions
-            {
+            } else if !ev.signature.is_microsoft && entry.category != Category::BrowserExtensions {
                 *score += 10;
                 hints.push(RiskHint::new(
                     "RECENT_FILE",
@@ -224,10 +226,7 @@ fn evaluate_command_lolbins(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>,
         .unwrap_or_default();
 
     // 1. PowerShell with obfuscation / hidden window / download cradle flags
-    if host_exe == "powershell.exe"
-        || host_exe == "pwsh.exe"
-        || lower_cmd.contains("powershell")
-    {
+    if host_exe == "powershell.exe" || host_exe == "pwsh.exe" || lower_cmd.contains("powershell") {
         let obfuscated = lower_cmd.contains(" -enc ")
             || lower_cmd.contains(" -encodedcommand ")
             || lower_cmd.contains("frombase64string")
@@ -304,7 +303,12 @@ fn evaluate_command_lolbins(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>,
 fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, score: &mut u32) {
     match entry.category {
         Category::Ifeo => {
-            if entry.metadata.get("ifeo_accessibility_target").map(String::as_str) == Some("true") {
+            if entry
+                .metadata
+                .get("ifeo_accessibility_target")
+                .map(String::as_str)
+                == Some("true")
+            {
                 *score += 90;
                 hints.push(RiskHint::new(
                     "IFEO_ACCESSIBILITY_HIJACK",
@@ -331,7 +335,12 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
             }
         }
         Category::Winlogon => {
-            if entry.metadata.get("winlogon_hkcu_override").map(String::as_str) == Some("true") {
+            if entry
+                .metadata
+                .get("winlogon_hkcu_override")
+                .map(String::as_str)
+                == Some("true")
+            {
                 *score += 80;
                 hints.push(RiskHint::new(
                     "WINLOGON_HKCU_OVERRIDE",
@@ -340,7 +349,11 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
                     "Per-user HKCU Winlogon Shell/Userinit values are not set on clean Windows systems and strongly indicate persistence.",
                     Some("T1547.004"),
                 ));
-            } else if entry.metadata.get("winlogon_non_default").map(String::as_str) == Some("true")
+            } else if entry
+                .metadata
+                .get("winlogon_non_default")
+                .map(String::as_str)
+                == Some("true")
             {
                 *score += 65;
                 hints.push(RiskHint::new(
@@ -367,10 +380,9 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
                 .metadata
                 .get("run_level")
                 .is_some_and(|v| v.eq_ignore_ascii_case("HighestAvailable"))
-                || entry
-                    .metadata
-                    .get("principal_user")
-                    .is_some_and(|u| u.eq_ignore_ascii_case("S-1-5-18") || u.to_ascii_uppercase().contains("SYSTEM"));
+                || entry.metadata.get("principal_user").is_some_and(|u| {
+                    u.eq_ignore_ascii_case("S-1-5-18") || u.to_ascii_uppercase().contains("SYSTEM")
+                });
             let untrusted = entry
                 .evidence
                 .as_ref()
@@ -431,7 +443,12 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
             }
         }
         Category::BrowserExtensions => {
-            if entry.metadata.get("non_store_update_url").map(String::as_str) == Some("true") {
+            if entry
+                .metadata
+                .get("non_store_update_url")
+                .map(String::as_str)
+                == Some("true")
+            {
                 *score += 55;
                 hints.push(RiskHint::new(
                     "EXT_NON_STORE_UPDATE_URL",
@@ -456,7 +473,11 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
                 .get("registry_external_extension")
                 .map(String::as_str)
                 == Some("true")
-                || entry.metadata.get("sideloaded_or_unpacked").map(String::as_str) == Some("true")
+                || entry
+                    .metadata
+                    .get("sideloaded_or_unpacked")
+                    .map(String::as_str)
+                    == Some("true")
             {
                 *score += 35;
                 hints.push(RiskHint::new(
@@ -467,7 +488,12 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
                     Some("T1176"),
                 ));
             }
-            if entry.metadata.get("policy_force_installed").map(String::as_str) == Some("true") {
+            if entry
+                .metadata
+                .get("policy_force_installed")
+                .map(String::as_str)
+                == Some("true")
+            {
                 *score += 25;
                 hints.push(RiskHint::new(
                     "EXT_POLICY_FORCED",
@@ -489,7 +515,9 @@ fn evaluate_category_rules(entry: &PersistenceEntry, hints: &mut Vec<RiskHint>, 
                         "EXT_EXCESSIVE_PERMISSIONS",
                         RiskLevel::High,
                         "High-privilege browser extension permissions",
-                        format!("Extension requests sensitive host/native permissions: {perms_str}"),
+                        format!(
+                            "Extension requests sensitive host/native permissions: {perms_str}"
+                        ),
                         Some("T1176"),
                     ));
                 } else if has_high || has_broad {
@@ -542,7 +570,11 @@ mod tests {
         );
         entry.target_path = Some(r"C:\Windows\System32\SecurityHealthSystray.exe".to_string());
         entry.command = Some(r"C:\Windows\System32\SecurityHealthSystray.exe".to_string());
-        entry.evidence = Some(make_evidence(SignatureStatus::CatalogSigned, true, Some(400)));
+        entry.evidence = Some(make_evidence(
+            SignatureStatus::CatalogSigned,
+            true,
+            Some(400),
+        ));
 
         evaluate_entry(&mut entry);
         assert_eq!(entry.risk_level, RiskLevel::Clean);
@@ -587,7 +619,11 @@ mod tests {
         entry
             .metadata
             .insert("ifeo_accessibility_target".to_string(), "true".to_string());
-        entry.evidence = Some(make_evidence(SignatureStatus::CatalogSigned, true, Some(500)));
+        entry.evidence = Some(make_evidence(
+            SignatureStatus::CatalogSigned,
+            true,
+            Some(500),
+        ));
 
         evaluate_entry(&mut entry);
         assert_eq!(entry.risk_level, RiskLevel::Critical);
@@ -637,10 +673,14 @@ mod tests {
             .any(|h| h.code == "WINLOGON_HKCU_OVERRIDE"));
 
         let mut svc = PersistenceEntry::new(Category::Services, r"HKLM\Services\Foo", "Foo");
-        svc.metadata
-            .insert("failure_command".to_string(), r"C:\Temp\recover.exe".to_string());
-        svc.metadata
-            .insert("service_dll".to_string(), r"C:\ProgramData\foo.dll".to_string());
+        svc.metadata.insert(
+            "failure_command".to_string(),
+            r"C:\Temp\recover.exe".to_string(),
+        );
+        svc.metadata.insert(
+            "service_dll".to_string(),
+            r"C:\ProgramData\foo.dll".to_string(),
+        );
         evaluate_entry(&mut svc);
         assert!(svc.risk_level >= RiskLevel::High);
         assert!(svc

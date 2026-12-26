@@ -9,7 +9,11 @@ use crate::snapshot::{DiffItem, DiffReport};
 /// Renders a `ScanSnapshot` as a structured terminal report.
 pub fn render_snapshot_table(snapshot: &ScanSnapshot) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "PersistWatch v{} — Windows Persistence & Autostart Audit", snapshot.tool_version);
+    let _ = writeln!(
+        out,
+        "PersistWatch v{} — Windows Persistence & Autostart Audit",
+        snapshot.tool_version
+    );
     let _ = writeln!(out, "{SAFETY_BANNER}");
     let _ = writeln!(
         out,
@@ -51,7 +55,13 @@ pub fn render_snapshot_table(snapshot: &ScanSnapshot) -> String {
     if !snapshot.warnings.is_empty() {
         let _ = writeln!(out, "\nWarnings ({}):", snapshot.warnings.len());
         for w in &snapshot.warnings {
-            let _ = writeln!(out, "  [!] {} ({}): {}", w.category.short_label(), w.location, w.message);
+            let _ = writeln!(
+                out,
+                "  [!] {} ({}): {}",
+                w.category.short_label(),
+                w.location,
+                w.message
+            );
         }
     }
 
@@ -59,9 +69,7 @@ pub fn render_snapshot_table(snapshot: &ScanSnapshot) -> String {
 }
 
 fn write_entry_row(out: &mut String, entry: &PersistenceEntry) {
-    let sig = entry
-        .signature_status()
-        .map_or("N/A", |s| s.label());
+    let sig = entry.signature_status().map_or("N/A", |s| s.label());
     let age = entry
         .age_days()
         .map_or_else(|| "-".to_string(), |d| format!("{d}d"));
@@ -86,7 +94,11 @@ fn write_entry_row(out: &mut String, entry: &PersistenceEntry) {
 
     if let Some(sha) = entry.sha256() {
         let short_sha = &sha[..sha.len().min(16)];
-        let _ = writeln!(out, "          Location: {} | SHA-256: {short_sha}...", entry.location);
+        let _ = writeln!(
+            out,
+            "          Location: {} | SHA-256: {short_sha}...",
+            entry.location
+        );
     } else {
         let _ = writeln!(out, "          Location: {}", entry.location);
     }
@@ -110,7 +122,11 @@ fn write_entry_row(out: &mut String, entry: &PersistenceEntry) {
 /// Renders a `DiffReport` as a structured terminal diff report.
 pub fn render_diff_table(diff: &DiffReport) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "PersistWatch v{} — Baseline Diff Report", diff.tool_version);
+    let _ = writeln!(
+        out,
+        "PersistWatch v{} — Baseline Diff Report",
+        diff.tool_version
+    );
     let _ = writeln!(out, "{SAFETY_BANNER}");
     let _ = writeln!(
         out,
@@ -138,7 +154,10 @@ pub fn render_diff_table(diff: &DiffReport) -> String {
     let _ = writeln!(out, "{}", "─".repeat(120));
 
     if diff.items.is_empty() {
-        let _ = writeln!(out, "(no differences detected between baseline and current snapshot)");
+        let _ = writeln!(
+            out,
+            "(no differences detected between baseline and current snapshot)"
+        );
     } else {
         for item in &diff.items {
             write_diff_row(&mut out, item);

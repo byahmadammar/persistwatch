@@ -6,7 +6,9 @@
 use std::fs;
 use std::path::Path;
 
-use crate::collectors::{read_startup_approved_disabled, Collector, CollectorContext, CollectorOutput};
+use crate::collectors::{
+    read_startup_approved_disabled, Collector, CollectorContext, CollectorOutput,
+};
 use crate::lnk::{parse_lnk_file, parse_url_shortcut_file};
 use crate::model::{Category, CollectorWarning, PersistenceEntry};
 use crate::path_util::{extension_lower, normalize_windows_path, parse_command_line};
@@ -114,10 +116,9 @@ fn inspect_startup_item(
     entry
         .metadata
         .insert("startup_scope".to_string(), scope.to_string());
-    entry.metadata.insert(
-        "startup_file".to_string(),
-        file_path.display().to_string(),
-    );
+    entry
+        .metadata
+        .insert("startup_file".to_string(), file_path.display().to_string());
 
     match extension_lower(file_name).as_deref() {
         Some("lnk") => {
@@ -164,9 +165,10 @@ fn inspect_startup_item(
             }
         }
         Some("url") => {
-            entry
-                .metadata
-                .insert("item_type".to_string(), "Internet Shortcut (.url)".to_string());
+            entry.metadata.insert(
+                "item_type".to_string(),
+                "Internet Shortcut (.url)".to_string(),
+            );
             match parse_url_shortcut_file(file_path) {
                 Ok(url_info) => {
                     if let Some(url) = url_info.url {
