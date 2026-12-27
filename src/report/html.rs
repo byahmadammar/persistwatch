@@ -2,10 +2,9 @@
 //! generator for both `ScanSnapshot` and `DiffReport` artifacts.
 
 use std::fmt::Write;
-use std::fs;
 use std::path::Path;
 
-use crate::error::{PersistWatchError, Result};
+use crate::error::Result;
 use crate::model::{Category, PersistenceEntry, ScanSnapshot, SignatureStatus};
 use crate::safety::SAFETY_BANNER;
 use crate::snapshot::{DiffKind, DiffReport};
@@ -239,26 +238,20 @@ pub fn render_diff_html(diff: &DiffReport) -> String {
     html
 }
 
-/// Writes an HTML snapshot report (with optional diff) to disk.
+/// Writes an HTML snapshot report (with optional diff) atomically to disk.
 pub fn write_snapshot_html(
     path: &Path,
     snapshot: &ScanSnapshot,
     diff: Option<&DiffReport>,
 ) -> Result<()> {
     let body = render_snapshot_html(snapshot, diff);
-    fs::write(path, body).map_err(|source| PersistWatchError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    crate::write_bytes_atomic(path, body.as_bytes())
 }
 
-/// Writes an HTML diff report to disk.
+/// Writes an HTML diff report atomically to disk.
 pub fn write_diff_html(path: &Path, diff: &DiffReport) -> Result<()> {
     let body = render_diff_html(diff);
-    fs::write(path, body).map_err(|source| PersistWatchError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    crate::write_bytes_atomic(path, body.as_bytes())
 }
 
 fn write_diff_section(html: &mut String, diff: &DiffReport) {

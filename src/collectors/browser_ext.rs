@@ -170,8 +170,17 @@ fn collect_chromium_extensions_dir(
     ext_root: &Path,
     out: &mut CollectorOutput,
 ) {
-    let Ok(ext_ids) = fs::read_dir(ext_root) else {
-        return;
+    let ext_ids = match fs::read_dir(ext_root) {
+        Ok(rd) => rd,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            out.warnings.push(CollectorWarning {
+                category: Category::BrowserExtensions,
+                location: ext_root.display().to_string(),
+                message: format!("Unable to read browser extensions directory: {err}"),
+            });
+            return;
+        }
     };
 
     for id_entry in ext_ids.flatten() {
@@ -185,10 +194,18 @@ fn collect_chromium_extensions_dir(
         }
 
         // Pick the lexicographically latest version directory containing manifest.json.
-        let mut versions: Vec<PathBuf> = fs::read_dir(&id_path)
-            .ok()
-            .into_iter()
-            .flatten()
+        let version_rd = match fs::read_dir(&id_path) {
+            Ok(rd) => rd,
+            Err(err) => {
+                out.warnings.push(CollectorWarning {
+                    category: Category::BrowserExtensions,
+                    location: id_path.display().to_string(),
+                    message: format!("Unable to read extension version directory: {err}"),
+                });
+                continue;
+            }
+        };
+        let mut versions: Vec<PathBuf> = version_rd
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_dir() && p.join("manifest.json").is_file())
@@ -303,8 +320,17 @@ fn collect_firefox_profiles(
     include_disabled: bool,
     out: &mut CollectorOutput,
 ) {
-    let Ok(profiles) = fs::read_dir(profiles_dir) else {
-        return;
+    let profiles = match fs::read_dir(profiles_dir) {
+        Ok(rd) => rd,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            out.warnings.push(CollectorWarning {
+                category: Category::BrowserExtensions,
+                location: profiles_dir.display().to_string(),
+                message: format!("Unable to read Firefox profiles directory: {err}"),
+            });
+            return;
+        }
     };
 
     for prof_entry in profiles.flatten() {

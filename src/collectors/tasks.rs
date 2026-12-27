@@ -16,6 +16,33 @@ use crate::error::{PersistWatchError, Result};
 use crate::model::{Category, CollectorWarning, PersistenceEntry};
 use crate::path_util::{normalize_windows_path, parse_command_line};
 
+/// Maximum Scheduled Task XML size read into memory (16 MiB).
+const MAX_TASK_XML_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_task_xml_bounded(path: &Path, task_path: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let file = fs::File::open(path).map_err(|source| PersistWatchError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut buf = Vec::new();
+    let limit = (MAX_TASK_XML_BYTES as u64) + 1;
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|source| PersistWatchError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if buf.len() > MAX_TASK_XML_BYTES {
+        return Err(PersistWatchError::Parse {
+            source_name: task_path.to_string(),
+            message: format!("Scheduled Task XML exceeds {MAX_TASK_XML_BYTES}-byte safety limit"),
+        });
+    }
+    Ok(buf)
+}
+
 /// Parsed representation of a Windows Task Scheduler XML file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedTaskXml {
@@ -59,15 +86,34 @@ impl Collector for ScheduledTasksCollector {
         let mut out = CollectorOutput::default();
         let tasks_root = ctx.tasks_dir();
 
-        if !tasks_root.exists() {
-            if !cfg!(windows) && ctx.config.offline_root.is_none() {
+        match fs::symlink_metadata(&tasks_root) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !cfg!(windows) && ctx.config.offline_root.is_none() {
+                    out.warnings.push(CollectorWarning {
+                        category: Category::ScheduledTasks,
+                        location: tasks_root.display().to_string(),
+                        message: "Scheduled Tasks directory not found on this host (use --demo or --offline-root on non-Windows hosts)".to_string(),
+                    });
+                }
+                return out;
+            }
+            Err(err) => {
                 out.warnings.push(CollectorWarning {
                     category: Category::ScheduledTasks,
                     location: tasks_root.display().to_string(),
-                    message: "Scheduled Tasks directory not found on this host (use --demo or --offline-root on non-Windows hosts)".to_string(),
+                    message: format!("Unable to inspect Scheduled Tasks directory: {err}"),
                 });
+                return out;
             }
-            return out;
+            Ok(meta) if meta.file_type().is_symlink() && !tasks_root.exists() => {
+                out.warnings.push(CollectorWarning {
+                    category: Category::ScheduledTasks,
+                    location: tasks_root.display().to_string(),
+                    message: "Scheduled Tasks path is a broken symbolic link".to_string(),
+                });
+                return out;
+            }
+            Ok(_) => {}
         }
 
         for entry_res in WalkDir::new(&tasks_root).follow_links(false) {
@@ -98,7 +144,7 @@ impl Collector for ScheduledTasksCollector {
                 .replace('/', "\\");
             let task_path = format!(r"\{rel}");
 
-            let bytes = match fs::read(path) {
+            let bytes = match read_task_xml_bounded(path, &task_path) {
                 Ok(b) => b,
                 Err(err) => {
                     out.warnings.push(CollectorWarning {

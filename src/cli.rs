@@ -1,6 +1,5 @@
 //! Command-line interface powered by `clap` derive macros.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -10,6 +9,7 @@ use crate::collectors::CollectorConfig;
 use crate::demo::{generate_demo_baseline, generate_demo_current};
 use crate::engine::run_live_scan;
 use crate::model::{Category, RiskLevel, ScanSnapshot, ScanSummary, SignatureStatus};
+use crate::redact::{redact_diff, redact_snapshot, write_private_file};
 use crate::report::html::{
     render_diff_html, render_snapshot_html, write_diff_html, write_snapshot_html,
 };
@@ -124,6 +124,10 @@ pub struct ScanArgs {
     /// When comparing against a baseline, print/export only the diff summary & changed items.
     #[arg(long)]
     pub only_changes: bool,
+
+    /// Redact hostnames, OS usernames, user profile paths, principals, and inline secrets in outputs.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 /// Arguments for `persistwatch snapshot`.
@@ -138,6 +142,10 @@ pub struct SnapshotArgs {
     /// When `--demo` is set, save the clean pre-incident synthetic baseline instead of current state.
     #[arg(long)]
     pub demo_baseline: bool,
+
+    /// Redact hostnames, OS usernames, user profile paths, principals, and inline secrets before saving.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 /// Arguments for `persistwatch diff`.
@@ -171,6 +179,10 @@ pub struct DiffArgs {
     /// Include unchanged baseline entries in the diff output.
     #[arg(long)]
     pub include_unchanged: bool,
+
+    /// Redact hostnames, OS usernames, user profile paths, principals, and inline secrets in outputs.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 /// Arguments for `persistwatch tui`.
@@ -213,6 +225,10 @@ pub struct ReportArgs {
     /// Write primary formatted output to this path instead of stdout.
     #[arg(short = 'o', long)]
     pub output: Option<PathBuf>,
+
+    /// Redact hostnames, OS usernames, user profile paths, principals, and inline secrets in outputs.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 /// Executes a parsed `Cli` command end-to-end.
@@ -269,7 +285,7 @@ fn filter_snapshot(
 fn handle_scan(args: &ScanArgs) -> Result<()> {
     let raw_snapshot = acquire_snapshot(&args.source, false);
 
-    let diff_report: Option<DiffReport> = if let Some(base_path) = &args.baseline {
+    let mut diff_report: Option<DiffReport> = if let Some(base_path) = &args.baseline {
         let baseline = load_snapshot(base_path)
             .with_context(|| format!("Failed to load baseline '{}'", base_path.display()))?;
         Some(diff_snapshots(&baseline, &raw_snapshot, false))
@@ -280,7 +296,11 @@ fn handle_scan(args: &ScanArgs) -> Result<()> {
         None
     };
 
-    let display_snapshot = filter_snapshot(raw_snapshot, args.min_risk, args.only_unsigned);
+    let mut display_snapshot = filter_snapshot(raw_snapshot, args.min_risk, args.only_unsigned);
+    if args.redact {
+        display_snapshot = redact_snapshot(&display_snapshot);
+        diff_report = diff_report.map(|d| redact_diff(&d));
+    }
 
     if let Some(json_path) = &args.json {
         if args.only_changes {
@@ -320,7 +340,10 @@ fn handle_scan(args: &ScanArgs) -> Result<()> {
 }
 
 fn handle_snapshot(args: &SnapshotArgs) -> Result<()> {
-    let snap = acquire_snapshot(&args.source, args.demo_baseline);
+    let mut snap = acquire_snapshot(&args.source, args.demo_baseline);
+    if args.redact {
+        snap = redact_snapshot(&snap);
+    }
     save_snapshot(&args.output, &snap)?;
     println!(
         "Saved read-only baseline snapshot ({} entries, {} warnings) to {}",
@@ -343,7 +366,10 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
         acquire_snapshot(&args.source, false)
     };
 
-    let diff = diff_snapshots(&baseline, &current, args.include_unchanged);
+    let mut diff = diff_snapshots(&baseline, &current, args.include_unchanged);
+    if args.redact {
+        diff = redact_diff(&diff);
+    }
 
     if let Some(json_path) = &args.json {
         write_diff_json(json_path, &diff)?;
@@ -380,13 +406,17 @@ fn handle_tui(args: &TuiArgs) -> Result<()> {
 
 fn handle_report(args: &ReportArgs) -> Result<()> {
     // Support both ScanSnapshot and DiffReport JSON files seamlessly.
-    if let Ok(snapshot) = load_snapshot(&args.input) {
-        let diff = if let Some(base_path) = &args.baseline {
+    if let Ok(mut snapshot) = load_snapshot(&args.input) {
+        let mut diff = if let Some(base_path) = &args.baseline {
             let base = load_snapshot(base_path)?;
             Some(diff_snapshots(&base, &snapshot, false))
         } else {
             None
         };
+        if args.redact {
+            snapshot = redact_snapshot(&snapshot);
+            diff = diff.map(|d| redact_diff(&d));
+        }
 
         if let Some(html_path) = &args.html {
             write_snapshot_html(html_path, &snapshot, diff.as_ref())?;
@@ -399,12 +429,15 @@ fn handle_report(args: &ReportArgs) -> Result<()> {
         let rendered = render_snapshot_by_format(&snapshot, diff.as_ref(), args.format)?;
         emit_output(&rendered, args.output.as_deref())
     } else {
-        let diff = load_diff_report(&args.input).with_context(|| {
+        let mut diff = load_diff_report(&args.input).with_context(|| {
             format!(
                 "Input '{}' is neither a valid PersistWatch snapshot nor diff JSON",
                 args.input.display()
             )
         })?;
+        if args.redact {
+            diff = redact_diff(&diff);
+        }
 
         if let Some(html_path) = &args.html {
             write_diff_html(html_path, &diff)?;
@@ -448,7 +481,7 @@ fn render_diff_by_format(diff: &DiffReport, format: OutputFormat) -> Result<Stri
 
 fn emit_output(content: &str, output_path: Option<&Path>) -> Result<()> {
     if let Some(path) = output_path {
-        fs::write(path, content)
+        write_private_file(path, content)
             .with_context(|| format!("Failed to write output file '{}'", path.display()))?;
     } else {
         print!("{content}");

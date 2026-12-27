@@ -36,6 +36,17 @@ impl HostIdentity {
             mode: mode.into(),
         }
     }
+
+    /// Returns neutral host metadata for `--offline-root` audits so the analyst's
+    /// own workstation hostname and username are never leaked into audited image reports.
+    pub fn offline() -> Self {
+        Self {
+            hostname: "offline-image".to_string(),
+            os: "windows (offline-root)".to_string(),
+            username: "offline".to_string(),
+            mode: "offline".to_string(),
+        }
+    }
 }
 
 /// Executes a full read-only persistence scan using custom providers (used by live
@@ -88,16 +99,10 @@ pub fn run_scan_with_providers(
 pub fn run_live_scan(config: &CollectorConfig) -> ScanSnapshot {
     let registry = system_registry();
     let verifier = DefaultFileVerifier::new();
-    let env = match &config.offline_root {
-        Some(root) => EnvMap::for_root(root),
-        None => EnvMap::from_system(),
+    let (env, host) = match &config.offline_root {
+        Some(root) => (EnvMap::for_root(root), HostIdentity::offline()),
+        None => (EnvMap::from_system(), HostIdentity::detect("live")),
     };
-    let mode = if config.offline_root.is_some() {
-        "offline"
-    } else {
-        "live"
-    };
-    let host = HostIdentity::detect(mode);
 
     run_scan_with_providers(
         registry.as_ref(),

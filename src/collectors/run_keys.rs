@@ -269,7 +269,8 @@ fn build_run_entry(
     ctx: &CollectorContext<'_>,
 ) -> PersistenceEntry {
     let parsed = parse_command_line(raw_cmd, ctx.env);
-    let mut entry = PersistenceEntry::new(Category::RunKeys, location, display_name);
+    let mut entry = PersistenceEntry::new(Category::RunKeys, location, raw_value_name);
+    entry.name = display_name.to_string();
     entry.command = Some(parsed.raw);
     entry.arguments = parsed.arguments;
     entry.enabled = enabled;

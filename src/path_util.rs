@@ -491,7 +491,40 @@ fn has_alternate_data_stream(lower_path: &str) -> bool {
 /// filesystem image on Windows or non-Windows hosts.
 pub fn map_to_offline_root(win_path: &str, offline_root: &Path) -> PathBuf {
     let trimmed = win_path.trim().trim_matches('"');
-    let without_drive = if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+    let norm_input = trimmed.replace('\\', "/");
+
+    // If the collector or EnvMap::for_root already rooted the path under `offline_root`,
+    // strip that prefix once so we never double-prefix (`<root>/<root>/...`).
+    let mut stripped_relative: Option<String> = None;
+    let mut candidate_roots = vec![offline_root.to_path_buf()];
+    if let Ok(canon) = std::fs::canonicalize(offline_root) {
+        if canon != offline_root {
+            candidate_roots.push(canon);
+        }
+    }
+    for root in &candidate_roots {
+        let root_norm = root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
+        if !root_norm.is_empty() {
+            if norm_input == root_norm {
+                stripped_relative = Some(String::new());
+                break;
+            }
+            if let Some(rest) = norm_input.strip_prefix(&root_norm) {
+                if let Some(after_sep) = rest.strip_prefix('/') {
+                    stripped_relative = Some(after_sep.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    let without_drive = if let Some(ref rel) = stripped_relative {
+        rel.as_str()
+    } else if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
         trimmed[2..].trim_start_matches(['\\', '/'])
     } else {
         trimmed.trim_start_matches(['\\', '/'])
