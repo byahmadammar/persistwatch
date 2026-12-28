@@ -93,7 +93,7 @@ fn write_entry_row(out: &mut String, entry: &PersistenceEntry) {
     );
 
     if let Some(sha) = entry.sha256() {
-        let short_sha = &sha[..sha.len().min(16)];
+        let short_sha: String = sha.chars().take(16).collect();
         let _ = writeln!(
             out,
             "          Location: {} | SHA-256: {short_sha}...",

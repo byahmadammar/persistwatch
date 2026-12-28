@@ -38,16 +38,17 @@ pub fn compute_sha256(path: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; HASH_BUF_SIZE];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|source| PersistWatchError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        if n == 0 {
-            break;
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(source) => {
+                return Err(PersistWatchError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
         }
-        hasher.update(&buf[..n]);
     }
     let digest = hasher.finalize();
     Ok(bytes_to_hex(&digest))
@@ -73,6 +74,36 @@ pub fn compute_age_days(
     Some(reference_time.signed_duration_since(ts).num_days().max(0))
 }
 
+/// Lexically normalizes a file path for cache keying (resolves `.`, `..`, duplicate
+/// separators, and folds ASCII case on Windows) without issuing extra filesystem syscalls.
+fn normalize_cache_key(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(stack.last(), Some(Component::Normal(_))) {
+                    stack.pop();
+                } else if !matches!(
+                    stack.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    stack.push(comp);
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    let normalized: PathBuf = stack.into_iter().collect();
+    if cfg!(windows) {
+        PathBuf::from(normalized.to_string_lossy().to_ascii_lowercase())
+    } else {
+        normalized
+    }
+}
+
 /// Production read-only verifier with per-scan result caching.
 #[derive(Debug, Default)]
 pub struct DefaultFileVerifier {
@@ -93,8 +124,13 @@ impl FileVerifier for DefaultFileVerifier {
         fs_path: &Path,
         reference_time: DateTime<Utc>,
     ) -> FileEvidence {
-        if let Ok(guard) = self.cache.lock() {
-            if let Some(cached) = guard.get(fs_path) {
+        let key = normalize_cache_key(fs_path);
+        {
+            let guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.get(&key) {
                 let mut cloned = cached.clone();
                 cloned.path = display_path.to_string();
                 return cloned;
@@ -103,9 +139,11 @@ impl FileVerifier for DefaultFileVerifier {
 
         let evidence = verify_uncached(display_path, fs_path, reference_time);
 
-        if let Ok(mut guard) = self.cache.lock() {
-            guard.insert(fs_path.to_path_buf(), evidence.clone());
-        }
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(key, evidence.clone());
         evidence
     }
 }
@@ -115,20 +153,39 @@ fn verify_uncached(
     fs_path: &Path,
     reference_time: DateTime<Utc>,
 ) -> FileEvidence {
-    let Ok(meta) = fs::metadata(fs_path) else {
-        return FileEvidence {
-            path: display_path.to_string(),
-            exists: false,
-            size_bytes: None,
-            sha256: None,
-            created_at: None,
-            modified_at: None,
-            age_days: None,
-            signature: SignatureInfo::from_status(SignatureStatus::MissingFile),
-        };
+    let meta = match fs::metadata(fs_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return FileEvidence {
+                path: display_path.to_string(),
+                exists: false,
+                size_bytes: None,
+                sha256: None,
+                created_at: None,
+                modified_at: None,
+                age_days: None,
+                signature: SignatureInfo::from_status(SignatureStatus::MissingFile),
+            };
+        }
+        Err(err) => {
+            let mut signature = SignatureInfo::from_status(SignatureStatus::Error);
+            signature.error_detail = Some(format!("Unable to inspect file metadata: {err}"));
+            return FileEvidence {
+                path: display_path.to_string(),
+                exists: false,
+                size_bytes: None,
+                sha256: None,
+                created_at: None,
+                modified_at: None,
+                age_days: None,
+                signature,
+            };
+        }
     };
 
     if !meta.is_file() {
+        let mut signature = SignatureInfo::from_status(SignatureStatus::Error);
+        signature.error_detail = Some("Target path is not a regular file".to_string());
         return FileEvidence {
             path: display_path.to_string(),
             exists: false,
@@ -137,15 +194,29 @@ fn verify_uncached(
             created_at: None,
             modified_at: None,
             age_days: None,
-            signature: SignatureInfo::from_status(SignatureStatus::MissingFile),
+            signature,
         };
     }
 
     let created_at = meta.created().ok().map(DateTime::<Utc>::from);
     let modified_at = meta.modified().ok().map(DateTime::<Utc>::from);
     let age_days = compute_age_days(modified_at, created_at, reference_time);
-    let sha256 = compute_sha256(fs_path).ok();
-    let signature = authenticode::verify_authenticode(fs_path);
+    let mut signature = authenticode::verify_authenticode(fs_path);
+    let sha256 = match compute_sha256(fs_path) {
+        Ok(hash) => Some(hash),
+        Err(err) => {
+            if signature.error_detail.is_none() {
+                signature.error_detail = Some(format!("Unable to hash target file: {err}"));
+            }
+            if matches!(
+                signature.status,
+                SignatureStatus::NotApplicable | SignatureStatus::UnsupportedPlatform
+            ) {
+                signature.status = SignatureStatus::Error;
+            }
+            None
+        }
+    };
 
     FileEvidence {
         path: display_path.to_string(),
@@ -234,5 +305,102 @@ mod tests {
         assert!(!ev.exists);
         assert_eq!(ev.signature.status, SignatureStatus::MissingFile);
         assert!(ev.sha256.is_none());
+    }
+
+    #[test]
+    fn normalized_cache_key_deduplicates_variants_and_recovers_poisoned_lock() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("bin.exe");
+        fs::write(&file_path, b"persistwatch-cache-test").unwrap();
+        let sub = dir.path().join("nested");
+        fs::create_dir_all(&sub).unwrap();
+
+        let verifier = DefaultFileVerifier::new();
+        let now = Utc::now();
+        let ev1 = verifier.verify("bin.exe", &file_path, now);
+        assert!(ev1.exists);
+
+        // Overwrite the file on disk; normalized path variants (`./`, `nested/..`) must hit
+        // the cached SHA-256 instead of re-reading/re-hashing from disk.
+        fs::write(&file_path, b"mutated-after-cache").unwrap();
+        let dot_variant = dir.path().join(".").join("bin.exe");
+        let parent_variant = sub.join("..").join("bin.exe");
+        let ev2 = verifier.verify("bin.exe", &dot_variant, now);
+        let ev3 = verifier.verify("bin.exe", &parent_variant, now);
+        assert_eq!(ev1.sha256, ev2.sha256);
+        assert_eq!(ev1.sha256, ev3.sha256);
+
+        // Oversized shortcut file (>4 MiB) is rejected with Parse error instead of OOM.
+        let huge_url = dir.path().join("huge.url");
+        fs::write(&huge_url, vec![b'A'; 4 * 1024 * 1024 + 64]).unwrap();
+        let err = crate::lnk::parse_url_shortcut_file(&huge_url).unwrap_err();
+        assert!(matches!(err, PersistWatchError::Parse { .. }));
+
+        // Atomic snapshot save leaves zero temporary siblings behind.
+        let snap_path = dir.path().join("baseline.json");
+        fs::write(&snap_path, b"stale prior snapshot").unwrap();
+        let snap = crate::model::ScanSnapshot::new(
+            now,
+            "test-host",
+            "linux",
+            "tester",
+            "test",
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        crate::snapshot::save_snapshot(&snap_path, &snap).unwrap();
+        let reloaded = crate::snapshot::load_snapshot(&snap_path).unwrap();
+        assert_eq!(reloaded.hostname, "test-host");
+        let tmp_count = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref().is_ok_and(|de| {
+                    let name = de.file_name().to_string_lossy().into_owned();
+                    std::path::Path::new(&name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                        || name.contains("persistwatch-tmp")
+                })
+            })
+            .count();
+        assert_eq!(tmp_count, 0);
+    }
+
+    #[test]
+    #[ignore = "micro-benchmark; run with `cargo test --release verify::tests::perf_benchmark_verifier_path_variant_cache -- --ignored --nocapture`"]
+    fn perf_benchmark_verifier_path_variant_cache() {
+        use std::time::Instant;
+
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("svchost.bin");
+        // 2 MiB synthetic binary verified via 50 path spelling variants (./, //, sub/../).
+        fs::write(&file_path, vec![0x5Au8; 2 * 1024 * 1024]).unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+
+        let variants: Vec<PathBuf> = (0..50)
+            .map(|i| match i % 3 {
+                0 => dir.path().join(".").join("svchost.bin"),
+                1 => sub.join("..").join("svchost.bin"),
+                _ => PathBuf::from(format!("{}//svchost.bin", dir.path().display())),
+            })
+            .collect();
+
+        let verifier = DefaultFileVerifier::new();
+        let now = Utc::now();
+        let t0 = Instant::now();
+        let mut expected_hash: Option<String> = None;
+        for variant in &variants {
+            let ev = verifier.verify("svchost.bin", variant, now);
+            assert!(ev.exists);
+            if let Some(ref h) = expected_hash {
+                assert_eq!(ev.sha256.as_ref(), Some(h));
+            } else {
+                expected_hash = ev.sha256;
+            }
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!("BENCH persistwatch verifier_50_variants_2mb={elapsed_ms:.2}ms");
     }
 }

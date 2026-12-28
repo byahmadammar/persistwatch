@@ -64,6 +64,12 @@ PersistWatch v1 enforces a strict non-mutating posture by architecture:
 | **Target Execution** | Never executes any audited binary, script, shortcut, or external OS helper process. |
 | **Output Writes** | Only writes files to paths explicitly supplied by the user (`snapshot <PATH>`, `--output`, `--json`, `--html`). |
 
+### Privacy & Report Handling
+
+- **100% Local & Offline:** PersistWatch makes zero outbound network calls and collects zero telemetry. Authenticode checks use `WTD_CACHE_ONLY_URL_RETRIEVAL` and `WTD_REVOKE_NONE` so no CRL/OCSP requests are emitted.
+- **Offline-Root Identity Isolation:** When auditing an extracted image via `--offline-root <DIR>`, PersistWatch stamps neutral `offline-image` / `offline` metadata instead of the analyst's own workstation hostname or username.
+- **Redacted Exports (`--redact`):** Unredacted snapshots and reports contain hostnames, OS usernames, `C:\Users\<user>\...` paths, task principals/authors, browser profile identifiers, and full persistence command lines. Pass `--redact` on `scan`, `snapshot`, `diff`, or `report` to scrub host/user identities, user profile segments, Firefox profile salts, and inline URL/CLI credentials before sharing reports externally.
+
 ---
 
 ### Audited Persistence Vectors

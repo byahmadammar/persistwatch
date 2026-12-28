@@ -1,7 +1,6 @@
 # Rust / Cargo build artifacts
 /target/
 target/
-Cargo.lock
 **/*.rs.bk
 *.exe
 *.pdb

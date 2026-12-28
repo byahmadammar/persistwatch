@@ -43,12 +43,36 @@ pub struct UrlShortcutInfo {
     pub icon_file: Option<String>,
 }
 
-/// Parses a `.lnk` file from disk in strict read-only mode.
-pub fn parse_lnk_file(path: &Path) -> Result<LnkInfo> {
-    let bytes = fs::read(path).map_err(|source| PersistWatchError::Io {
+/// Maximum shortcut file size (`.lnk` / `.url`) read into memory (4 MiB).
+const MAX_SHORTCUT_BYTES: usize = 4 * 1024 * 1024;
+
+fn read_shortcut_bounded(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let file = fs::File::open(path).map_err(|source| PersistWatchError::Io {
         path: path.to_path_buf(),
         source,
     })?;
+    let mut buf = Vec::new();
+    let limit = (MAX_SHORTCUT_BYTES as u64) + 1;
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|source| PersistWatchError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if buf.len() > MAX_SHORTCUT_BYTES {
+        return Err(PersistWatchError::Parse {
+            source_name: path.display().to_string(),
+            message: format!("Shortcut file exceeds {MAX_SHORTCUT_BYTES}-byte safety limit"),
+        });
+    }
+    Ok(buf)
+}
+
+/// Parses a `.lnk` file from disk in strict read-only mode.
+pub fn parse_lnk_file(path: &Path) -> Result<LnkInfo> {
+    let bytes = read_shortcut_bounded(path)?;
     parse_lnk_bytes(&bytes, &path.display().to_string())
 }
 
@@ -276,13 +300,34 @@ fn non_empty(value: &str) -> Option<String> {
     }
 }
 
-/// Parses a Windows `.url` Internet Shortcut file in read-only mode.
+/// Parses a Windows `.url` Internet Shortcut file in read-only mode, supporting UTF-8,
+/// UTF-16LE/BE (with BOM), and legacy ANSI/Windows-1252 encodings.
 pub fn parse_url_shortcut_file(path: &Path) -> Result<UrlShortcutInfo> {
-    let content = fs::read_to_string(path).map_err(|source| PersistWatchError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let bytes = read_shortcut_bounded(path)?;
+    let content = decode_url_shortcut_bytes(&bytes);
     Ok(parse_url_shortcut_str(&content))
+}
+
+fn decode_url_shortcut_bytes(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(trimmed) {
+        Ok(s) => s.to_string(),
+        Err(_) => trimmed.iter().map(|&b| char::from(b)).collect(),
+    }
 }
 
 /// Parses `.url` INI content extracting `URL=` and `IconFile=`.

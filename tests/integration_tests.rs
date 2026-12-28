@@ -476,3 +476,388 @@ fn html_reports_escape_all_untrusted_xss_inputs() {
         assert!(rendered.contains("&lt;script&gt;alert(&#x27;pwn&#x27;)&lt;/script&gt;"));
     }
 }
+
+#[test]
+fn offline_root_verifies_startup_and_env_expanded_task_targets_without_double_prefix() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    let startup_dir =
+        root.join("Users/User/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup");
+    fs::create_dir_all(&startup_dir).unwrap();
+    let startup_script = startup_dir.join("auto_beacon.vbs");
+    fs::write(&startup_script, b"WScript.Echo \"synthetic\"").unwrap();
+
+    let sys32 = root.join("Windows/System32");
+    let tasks_dir = sys32.join("Tasks");
+    fs::create_dir_all(&tasks_dir).unwrap();
+    let cmd_exe = sys32.join("cmd.exe");
+    fs::write(&cmd_exe, b"SYNTHETIC_CMD_BINARY").unwrap();
+
+    let task_xml = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Settings><Enabled>true</Enabled></Settings>
+  <Actions Context="Author">
+    <Exec><Command>%SystemRoot%\System32\cmd.exe</Command></Exec>
+  </Actions>
+</Task>"#;
+    fs::write(tasks_dir.join("EnvTask"), task_xml).unwrap();
+
+    let cfg = CollectorConfig {
+        offline_root: Some(root.to_path_buf()),
+        categories: vec![Category::StartupFolders, Category::ScheduledTasks],
+        ..CollectorConfig::default()
+    };
+
+    let snap = run_live_scan(&cfg);
+    let startup_entry = snap
+        .entries
+        .iter()
+        .find(|e| e.category == Category::StartupFolders && e.name == "auto_beacon.vbs")
+        .expect("startup entry");
+    assert_eq!(
+        startup_entry.evidence.as_ref().map(|ev| ev.exists),
+        Some(true),
+        "startup file must be found without double-prefixing offline_root"
+    );
+    assert_eq!(
+        startup_entry.sha256(),
+        Some(compute_sha256(&startup_script).unwrap().as_str())
+    );
+
+    let task_entry = snap
+        .entries
+        .iter()
+        .find(|e| e.category == Category::ScheduledTasks && e.name == "EnvTask")
+        .expect("task entry");
+    assert_eq!(
+        task_entry.evidence.as_ref().map(|ev| ev.exists),
+        Some(true),
+        "env-expanded %SystemRoot% task target must resolve without double-prefixing"
+    );
+    assert_eq!(
+        task_entry.sha256(),
+        Some(compute_sha256(&cmd_exe).unwrap().as_str())
+    );
+}
+
+#[test]
+fn runonce_prefix_variants_keep_distinct_ids_and_multibyte_sha_does_not_panic_table() {
+    use persistwatch::collectors::run_keys::RunKeysCollector;
+    use persistwatch::collectors::{Collector, CollectorContext};
+    use persistwatch::report::table::render_snapshot_table;
+
+    let mut reg = InMemoryRegistry::new();
+    let runonce_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
+    reg.set_value(
+        RegHive::Hkcu,
+        runonce_path,
+        "Updater",
+        RegValue::String(r"C:\Apps\legit.exe".to_string()),
+    );
+    reg.set_value(
+        RegHive::Hkcu,
+        runonce_path,
+        "!Updater",
+        RegValue::String(r"C:\Apps\evil.exe".to_string()),
+    );
+
+    let cfg = CollectorConfig::default();
+    let env = EnvMap::default();
+    let ctx = CollectorContext {
+        registry: &reg,
+        env: &env,
+        config: &cfg,
+    };
+
+    let out = RunKeysCollector.collect(&ctx);
+    assert_eq!(out.entries.len(), 2);
+    assert_ne!(
+        out.entries[0].id, out.entries[1].id,
+        "RunOnce Updater and !Updater must have distinct IDs"
+    );
+
+    let base_snap = ScanSnapshot::new(
+        Utc::now(),
+        "H",
+        "windows",
+        "u",
+        "live",
+        vec![Category::RunKeys],
+        vec![out.entries[0].clone()],
+        vec![],
+    );
+    let curr_snap = ScanSnapshot::new(
+        Utc::now(),
+        "H",
+        "windows",
+        "u",
+        "live",
+        vec![Category::RunKeys],
+        out.entries,
+        vec![],
+    );
+    let diff = diff_snapshots(&base_snap, &curr_snap, false);
+    assert_eq!(diff.summary.added, 1);
+    assert_eq!(diff.summary.unchanged, 1);
+
+    // Non-ASCII UTF-8 in sha256 field (e.g. edited/corrupt JSON) must not panic table rendering.
+    let mut weird = PersistenceEntry::new(Category::RunKeys, r"HKCU\Run", "Weird");
+    weird.evidence = Some(FileEvidence {
+        path: r"C:\test.exe".to_string(),
+        exists: true,
+        size_bytes: Some(10),
+        sha256: Some("أ".repeat(16)),
+        created_at: None,
+        modified_at: None,
+        age_days: None,
+        signature: SignatureInfo::from_status(SignatureStatus::Unsigned),
+    });
+    let weird_snap = ScanSnapshot::new(
+        Utc::now(),
+        "H",
+        "windows",
+        "u",
+        "live",
+        vec![Category::RunKeys],
+        vec![weird],
+        vec![],
+    );
+    let rendered = render_snapshot_table(&weird_snap);
+    assert!(rendered.contains("SHA-256:"));
+}
+
+#[test]
+fn url_shortcut_decodes_windows1252_and_utf16le_and_atomic_write_cleans_temps() {
+    use persistwatch::lnk::parse_url_shortcut_file;
+    use persistwatch::snapshot::save_snapshot;
+
+    let dir = TempDir::new().unwrap();
+
+    // Windows-1252 / Latin-1 .url file
+    let ansi_url = dir.path().join("legacy.url");
+    fs::write(
+        &ansi_url,
+        b"[InternetShortcut]\r\nURL=file:///C:/Users/Ren\xe9/app.exe\r\n",
+    )
+    .unwrap();
+    let parsed_ansi = parse_url_shortcut_file(&ansi_url).expect("decode Latin-1 .url");
+    assert_eq!(
+        parsed_ansi.url.as_deref(),
+        Some("file:///C:/Users/René/app.exe")
+    );
+
+    // UTF-16LE BOM .url file
+    let utf16_url = dir.path().join("unicode.url");
+    let text = "[InternetShortcut]\r\nURL=file:///C:/Apps/tool.exe\r\n";
+    let mut raw = vec![0xFFu8, 0xFEu8];
+    for u in text.encode_utf16() {
+        raw.extend_from_slice(&u.to_le_bytes());
+    }
+    fs::write(&utf16_url, &raw).unwrap();
+    let parsed_utf16 = parse_url_shortcut_file(&utf16_url).expect("decode UTF-16LE .url");
+    assert_eq!(
+        parsed_utf16.url.as_deref(),
+        Some("file:///C:/Apps/tool.exe")
+    );
+
+    // Atomic save_snapshot refuses overwriting a directory and leaves no temp files.
+    let target_dir = dir.path().join("existing_dir");
+    fs::create_dir(&target_dir).unwrap();
+    let snap = ScanSnapshot::new(
+        Utc::now(),
+        "H",
+        "windows",
+        "u",
+        "live",
+        vec![],
+        vec![],
+        vec![],
+    );
+    assert!(save_snapshot(&target_dir, &snap).is_err());
+    let leaked: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains("persistwatch-tmp"))
+        .collect();
+    assert!(leaked.is_empty(), "temp file leaked: {leaked:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn verifier_and_collectors_report_permission_denied_and_non_file_errors() {
+    use persistwatch::collectors::browser_ext::BrowserExtensionsCollector;
+    use persistwatch::collectors::tasks::ScheduledTasksCollector;
+    use persistwatch::collectors::{Collector, CollectorContext};
+    use persistwatch::verify::{DefaultFileVerifier, FileVerifier};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let verifier = DefaultFileVerifier::new();
+
+    // 1. Directory target -> SignatureStatus::Error (not MissingFile)
+    let sub_dir = dir.path().join("a_directory");
+    fs::create_dir(&sub_dir).unwrap();
+    let dir_ev = verifier.verify("a_directory", &sub_dir, Utc::now());
+    assert_eq!(dir_ev.signature.status, SignatureStatus::Error);
+    assert!(dir_ev.signature.error_detail.is_some());
+
+    // 2. Unreadable file -> exists == true, sha256 == None, SignatureStatus::Error with detail
+    let secret_bin = dir.path().join("locked.exe");
+    fs::write(&secret_bin, b"BINARY").unwrap();
+    fs::set_permissions(&secret_bin, fs::Permissions::from_mode(0o000)).unwrap();
+    let locked_ev = verifier.verify("locked.exe", &secret_bin, Utc::now());
+    fs::set_permissions(&secret_bin, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(locked_ev.exists);
+    assert!(locked_ev.sha256.is_none());
+    assert_eq!(locked_ev.signature.status, SignatureStatus::Error);
+    assert!(locked_ev.signature.error_detail.is_some());
+
+    // 3. Unreadable parent dir -> SignatureStatus::Error (not MissingFile)
+    let locked_parent = dir.path().join("locked_parent");
+    fs::create_dir(&locked_parent).unwrap();
+    let hidden_bin = locked_parent.join("hidden.exe");
+    fs::write(&hidden_bin, b"BIN").unwrap();
+    fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000)).unwrap();
+    let parent_ev = verifier.verify("hidden.exe", &hidden_bin, Utc::now());
+    fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!parent_ev.exists);
+    assert_eq!(parent_ev.signature.status, SignatureStatus::Error);
+
+    // 4. Unreadable browser extension dir and broken Tasks symlink emit CollectorWarnings
+    let offline = dir.path().join("offline");
+    let chrome_ext =
+        offline.join("Users/User/AppData/Local/Google/Chrome/User Data/Default/Extensions");
+    fs::create_dir_all(&chrome_ext).unwrap();
+    fs::set_permissions(&chrome_ext, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let sys32 = offline.join("Windows/System32");
+    fs::create_dir_all(&sys32).unwrap();
+    std::os::unix::fs::symlink("/nonexistent_tasks_target", sys32.join("Tasks")).unwrap();
+
+    let reg = InMemoryRegistry::new();
+    let cfg = CollectorConfig {
+        offline_root: Some(offline.clone()),
+        ..CollectorConfig::default()
+    };
+    let env = EnvMap::for_root(&offline);
+    let ctx = CollectorContext {
+        registry: &reg,
+        env: &env,
+        config: &cfg,
+    };
+
+    let ext_out = BrowserExtensionsCollector.collect(&ctx);
+    fs::set_permissions(&chrome_ext, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        !ext_out.warnings.is_empty(),
+        "unreadable Chromium Extensions dir must emit a warning"
+    );
+
+    let tasks_out = ScheduledTasksCollector.collect(&ctx);
+    assert!(
+        !tasks_out.warnings.is_empty(),
+        "broken Tasks symlink must emit a warning"
+    );
+}
+
+#[test]
+fn offline_root_scan_does_not_leak_analyst_identity_and_redact_scrubs_exports() {
+    use persistwatch::collectors::CollectorConfig;
+    use persistwatch::engine::run_live_scan;
+    use persistwatch::redact::{redact_diff, redact_snapshot};
+    use persistwatch::report::json::write_snapshot_json;
+
+    // 1. Offline-root scan must never stamp the analyst's own hostname/username.
+    let dir = TempDir::new().unwrap();
+    let offline_cfg = CollectorConfig {
+        categories: vec![Category::StartupFolders],
+        include_disabled: false,
+        offline_root: Some(dir.path().to_path_buf()),
+    };
+    let offline_snap = run_live_scan(&offline_cfg);
+    assert_eq!(offline_snap.hostname, "offline-image");
+    assert_eq!(offline_snap.username, "offline");
+    assert_eq!(offline_snap.mode, "offline");
+
+    // 2. Redaction scrubs hostname, username, user paths, Firefox salts, principals, and CLI/URL secrets.
+    let mut entry = PersistenceEntry::new(
+        Category::ScheduledTasks,
+        r"C:\Users\synthetic.analyst\AppData\Roaming\Mozilla\Firefox\Profiles\zx98cv76.default-release\task.xml",
+        "SyntheticSync",
+    );
+    entry.command = Some(r"C:\Users\synthetic.analyst\bin\sync.exe".to_string());
+    entry.arguments = Some(
+        "--token synth_tok_999 https://svc:SynthPass123@sync.example/v1?api_key=synth_q_444"
+            .to_string(),
+    );
+    entry.target_path = Some(r"C:\Users\synthetic.analyst\bin\sync.exe".to_string());
+    entry
+        .metadata
+        .insert("author".to_string(), r"CORP\synthetic.analyst".to_string());
+    entry.risk_hints.push(persistwatch::model::RiskHint {
+        code: "USER_PATH".to_string(),
+        severity: RiskLevel::Low,
+        title: "Runs from user directory".to_string(),
+        description: r"Runs from C:\Users\synthetic.analyst\bin\sync.exe".to_string(),
+        mitre_attack: None,
+    });
+
+    let raw_snap = ScanSnapshot::new(
+        Utc::now(),
+        "WORKSTATION-SYNTH-99",
+        "windows",
+        r"CORP\synthetic.analyst",
+        "live",
+        vec![Category::ScheduledTasks],
+        vec![entry],
+        vec![CollectorWarning {
+            category: Category::ScheduledTasks,
+            location: r"C:\Users\synthetic.analyst\secret".to_string(),
+            message: r"Denied reading C:\Users\synthetic.analyst\secret".to_string(),
+        }],
+    );
+
+    let redacted_snap = redact_snapshot(&raw_snap);
+    let json_path = dir.path().join("redacted.json");
+    write_snapshot_json(&json_path, &redacted_snap).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&json_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "exported snapshot JSON must be owner-only (0600)"
+        );
+    }
+
+    let json_text = fs::read_to_string(&json_path).unwrap();
+    let html_text = render_snapshot_html(&redacted_snap, None);
+    for text in [&json_text, &html_text] {
+        assert!(!text.contains("WORKSTATION-SYNTH-99"));
+        assert!(!text.contains("synthetic.analyst"));
+        assert!(!text.contains("zx98cv76"));
+        assert!(!text.contains("synth_tok_999"));
+        assert!(!text.contains("SynthPass123"));
+        assert!(!text.contains("synth_q_444"));
+    }
+
+    // 3. Diff redaction scrubs baseline/current hostnames and field changes.
+    let empty_base = ScanSnapshot::new(
+        Utc::now(),
+        "OLD-HOST-01",
+        "windows",
+        "olduser",
+        "live",
+        vec![Category::ScheduledTasks],
+        vec![],
+        vec![],
+    );
+    let diff = redact_diff(&diff_snapshots(&empty_base, &raw_snap, false));
+    let diff_html = render_diff_html(&diff);
+    assert!(!diff_html.contains("OLD-HOST-01"));
+    assert!(!diff_html.contains("WORKSTATION-SYNTH-99"));
+    assert!(!diff_html.contains("synthetic.analyst"));
+    assert!(!diff_html.contains("synth_tok_999"));
+}

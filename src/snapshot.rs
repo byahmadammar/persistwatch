@@ -103,13 +103,10 @@ pub struct DiffReport {
     pub items: Vec<DiffItem>,
 }
 
-/// Saves a `ScanSnapshot` as pretty-printed JSON to the user-requested `path`.
+/// Saves a `ScanSnapshot` atomically as pretty-printed JSON to the user-requested `path`.
 pub fn save_snapshot(path: &Path, snapshot: &ScanSnapshot) -> Result<()> {
     let json = serde_json::to_string_pretty(snapshot)?;
-    fs::write(path, json).map_err(|source| PersistWatchError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    crate::write_bytes_atomic(path, json.as_bytes())
 }
 
 /// Loads and validates a `ScanSnapshot` from a JSON file.
@@ -128,13 +125,10 @@ pub fn load_snapshot(path: &Path) -> Result<ScanSnapshot> {
     Ok(snapshot)
 }
 
-/// Saves a `DiffReport` as pretty-printed JSON to the user-requested `path`.
+/// Saves a `DiffReport` atomically as pretty-printed JSON to the user-requested `path`.
 pub fn save_diff_report(path: &Path, report: &DiffReport) -> Result<()> {
     let json = serde_json::to_string_pretty(report)?;
-    fs::write(path, json).map_err(|source| PersistWatchError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    crate::write_bytes_atomic(path, json.as_bytes())
 }
 
 /// Loads a `DiffReport` from a JSON file.

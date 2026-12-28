@@ -40,8 +40,17 @@ impl Collector for StartupFoldersCollector {
         );
 
         for (scope, folder) in ctx.startup_folders() {
-            if !folder.exists() {
-                continue;
+            match fs::symlink_metadata(&folder) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    out.warnings.push(CollectorWarning {
+                        category: Category::StartupFolders,
+                        location: folder.display().to_string(),
+                        message: format!("Unable to inspect Startup folder: {err}"),
+                    });
+                    continue;
+                }
+                Ok(_) => {}
             }
 
             let read_dir = match fs::read_dir(&folder) {
@@ -63,8 +72,16 @@ impl Collector for StartupFoldersCollector {
             };
 
             for item in read_dir {
-                let Ok(dir_entry) = item else {
-                    continue;
+                let dir_entry = match item {
+                    Ok(e) => e,
+                    Err(err) => {
+                        out.warnings.push(CollectorWarning {
+                            category: Category::StartupFolders,
+                            location: folder.display().to_string(),
+                            message: format!("Unable to read Startup folder entry: {err}"),
+                        });
+                        continue;
+                    }
                 };
                 let path = dir_entry.path();
                 if path.is_dir() {
