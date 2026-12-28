@@ -6,12 +6,19 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY,
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-    REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_32KEY,
+    KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ, REG_VALUE_TYPE,
 };
 
 use super::{RegHive, RegReadResult, RegValue, RegView, RegistryReader};
+
+/// Hard cap on a single registry value data buffer (16 MiB) to prevent unbounded growth / OOM.
+const MAX_REG_DATA_BYTES: usize = 16 * 1024 * 1024;
+/// Hard cap on registry key/value names in UTF-16 code units (Win32 maximum is 16,383 + NUL).
+const MAX_REG_NAME_CHARS: usize = 32 * 1024;
+/// Maximum consecutive `ERROR_MORE_DATA` growth retries per entry.
+const MAX_MORE_DATA_RETRIES: u32 = 8;
 
 /// Native Windows Registry backend enforcing strict `KEY_READ` access.
 #[derive(Debug, Default, Clone, Copy)]
@@ -73,6 +80,56 @@ fn open_read_only(hive: RegHive, subkey: &str, view: RegView) -> RegReadResult<H
     }
 }
 
+struct KeySizeHints {
+    subkey_chars: usize,
+    value_name_chars: usize,
+    value_data_bytes: usize,
+}
+
+fn query_key_size_hints(key: HKEY) -> KeySizeHints {
+    let mut max_subkey_len = 0u32;
+    let mut max_val_name_len = 0u32;
+    let mut max_val_data_len = 0u32;
+
+    // SAFETY: `key` is an open read-only HKEY handle and all non-null out pointers are valid.
+    let status = unsafe {
+        RegQueryInfoKeyW(
+            key,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null_mut(),
+            &raw mut max_subkey_len,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut max_val_name_len,
+            &raw mut max_val_data_len,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+
+    if status == ERROR_SUCCESS {
+        KeySizeHints {
+            subkey_chars: (max_subkey_len as usize)
+                .saturating_add(2)
+                .clamp(256, MAX_REG_NAME_CHARS),
+            value_name_chars: (max_val_name_len as usize)
+                .saturating_add(2)
+                .clamp(256, MAX_REG_NAME_CHARS),
+            value_data_bytes: (max_val_data_len as usize)
+                .saturating_add(64)
+                .clamp(1024, MAX_REG_DATA_BYTES),
+        }
+    } else {
+        KeySizeHints {
+            subkey_chars: 512,
+            value_name_chars: 1024,
+            value_data_bytes: 4096,
+        }
+    }
+}
+
 fn decode_reg_value(val_type: REG_VALUE_TYPE, data: &[u8]) -> RegValue {
     match val_type {
         REG_SZ => RegValue::String(decode_utf16_nul(data)),
@@ -121,13 +178,16 @@ impl RegistryReader for WindowsRegistry {
             RegReadResult::NotFound => return RegReadResult::NotFound,
             RegReadResult::AccessDenied => return RegReadResult::AccessDenied,
             RegReadResult::UnsupportedPlatform => return RegReadResult::UnsupportedPlatform,
+            RegReadResult::OfflineUnavailable => return RegReadResult::OfflineUnavailable,
             RegReadResult::Error(e) => return RegReadResult::Error(e),
         };
 
+        let hints = query_key_size_hints(key.0);
         let mut results = Vec::new();
         let mut index = 0u32;
-        let mut name_buf = vec![0u16; 1024];
-        let mut data_buf = vec![0u8; 4096];
+        let mut retries = 0u32;
+        let mut name_buf = vec![0u16; hints.value_name_chars];
+        let mut data_buf = vec![0u8; hints.value_data_bytes];
 
         loop {
             let mut name_len = name_buf.len() as u32;
@@ -141,7 +201,7 @@ impl RegistryReader for WindowsRegistry {
                     index,
                     name_buf.as_mut_ptr(),
                     &raw mut name_len,
-                    ptr::null_mut(),
+                    ptr::null(),
                     &raw mut val_type,
                     data_buf.as_mut_ptr(),
                     &raw mut data_len,
@@ -150,21 +210,38 @@ impl RegistryReader for WindowsRegistry {
 
             match status {
                 ERROR_SUCCESS => {
-                    let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-                    let value = decode_reg_value(val_type, &data_buf[..data_len as usize]);
+                    let safe_name_len = (name_len as usize).min(name_buf.len());
+                    let safe_data_len = (data_len as usize).min(data_buf.len());
+                    let name = String::from_utf16_lossy(&name_buf[..safe_name_len]);
+                    let value = decode_reg_value(val_type, &data_buf[..safe_data_len]);
                     results.push((name, value));
                     index += 1;
+                    retries = 0;
                 }
                 ERROR_MORE_DATA => {
-                    if (name_len as usize) >= name_buf.len() {
-                        name_buf.resize((name_len as usize).saturating_add(256), 0);
+                    retries += 1;
+                    if retries > MAX_MORE_DATA_RETRIES {
+                        return RegReadResult::Error(format!(
+                            "RegEnumValueW exceeded {MAX_MORE_DATA_RETRIES} retries at index {index}"
+                        ));
                     }
-                    if (data_len as usize) > data_buf.len() {
-                        data_buf.resize((data_len as usize).saturating_add(1024), 0);
-                    } else {
-                        // Guard against API returning ERROR_MORE_DATA without updating size.
-                        data_buf.resize(data_buf.len().saturating_mul(2), 0);
+                    // Per Win32 docs, `name_len` is NOT updated when `name_buf` is too small,
+                    // so always grow both `name_buf` and `data_buf` up to their safety caps.
+                    let next_name_len = (name_len as usize)
+                        .saturating_add(256)
+                        .max(name_buf.len().saturating_mul(2))
+                        .min(MAX_REG_NAME_CHARS);
+                    let next_data_len = (data_len as usize)
+                        .saturating_add(1024)
+                        .max(data_buf.len().saturating_mul(2))
+                        .min(MAX_REG_DATA_BYTES);
+                    if next_name_len == name_buf.len() && next_data_len == data_buf.len() {
+                        return RegReadResult::Error(format!(
+                            "RegEnumValueW entry at index {index} exceeds buffer safety cap ({MAX_REG_DATA_BYTES} bytes)"
+                        ));
                     }
+                    name_buf.resize(next_name_len, 0);
+                    data_buf.resize(next_data_len, 0);
                 }
                 ERROR_NO_MORE_ITEMS => break,
                 ERROR_ACCESS_DENIED => return RegReadResult::AccessDenied,
@@ -190,12 +267,15 @@ impl RegistryReader for WindowsRegistry {
             RegReadResult::NotFound => return RegReadResult::NotFound,
             RegReadResult::AccessDenied => return RegReadResult::AccessDenied,
             RegReadResult::UnsupportedPlatform => return RegReadResult::UnsupportedPlatform,
+            RegReadResult::OfflineUnavailable => return RegReadResult::OfflineUnavailable,
             RegReadResult::Error(e) => return RegReadResult::Error(e),
         };
 
+        let hints = query_key_size_hints(key.0);
         let mut results = Vec::new();
         let mut index = 0u32;
-        let mut name_buf = vec![0u16; 512];
+        let mut retries = 0u32;
+        let mut name_buf = vec![0u16; hints.subkey_chars];
 
         loop {
             let mut name_len = name_buf.len() as u32;
@@ -206,7 +286,7 @@ impl RegistryReader for WindowsRegistry {
                     index,
                     name_buf.as_mut_ptr(),
                     &raw mut name_len,
-                    ptr::null_mut(),
+                    ptr::null(),
                     ptr::null_mut(),
                     ptr::null_mut(),
                     ptr::null_mut(),
@@ -215,12 +295,21 @@ impl RegistryReader for WindowsRegistry {
 
             match status {
                 ERROR_SUCCESS => {
-                    let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                    let safe_name_len = (name_len as usize).min(name_buf.len());
+                    let name = String::from_utf16_lossy(&name_buf[..safe_name_len]);
                     results.push(name);
                     index += 1;
+                    retries = 0;
                 }
                 ERROR_MORE_DATA => {
-                    name_buf.resize(name_buf.len().saturating_mul(2), 0);
+                    retries += 1;
+                    if retries > MAX_MORE_DATA_RETRIES || name_buf.len() >= MAX_REG_NAME_CHARS {
+                        return RegReadResult::Error(format!(
+                            "RegEnumKeyExW exceeded buffer growth limit at index {index}"
+                        ));
+                    }
+                    let next_len = name_buf.len().saturating_mul(2).min(MAX_REG_NAME_CHARS);
+                    name_buf.resize(next_len, 0);
                 }
                 ERROR_NO_MORE_ITEMS => break,
                 ERROR_ACCESS_DENIED => return RegReadResult::AccessDenied,
@@ -247,6 +336,7 @@ impl RegistryReader for WindowsRegistry {
             RegReadResult::NotFound => return RegReadResult::NotFound,
             RegReadResult::AccessDenied => return RegReadResult::AccessDenied,
             RegReadResult::UnsupportedPlatform => return RegReadResult::UnsupportedPlatform,
+            RegReadResult::OfflineUnavailable => return RegReadResult::OfflineUnavailable,
             RegReadResult::Error(e) => return RegReadResult::Error(e),
         };
 
@@ -275,27 +365,51 @@ impl RegistryReader for WindowsRegistry {
             }
         }
 
-        let mut data_buf = vec![0u8; data_len as usize];
-        // SAFETY: `data_buf` has exact byte capacity reported by the size query.
-        let status2 = unsafe {
-            RegQueryValueExW(
-                key.0,
-                wide_name.as_ptr(),
-                ptr::null(),
-                &raw mut val_type,
-                data_buf.as_mut_ptr(),
-                &raw mut data_len,
-            )
-        };
-
-        match status2 {
-            ERROR_SUCCESS => {
-                data_buf.truncate(data_len as usize);
-                RegReadResult::Ok(decode_reg_value(val_type, &data_buf))
-            }
-            ERROR_FILE_NOT_FOUND => RegReadResult::NotFound,
-            ERROR_ACCESS_DENIED => RegReadResult::AccessDenied,
-            code => RegReadResult::Error(format!("RegQueryValueExW failed: {code}")),
+        if (data_len as usize) > MAX_REG_DATA_BYTES {
+            return RegReadResult::Error(format!(
+                "Registry value '{name}' exceeds {MAX_REG_DATA_BYTES}-byte safety cap ({data_len} bytes)"
+            ));
         }
+
+        let mut buf_size = (data_len as usize).max(1);
+        for _ in 0..=MAX_MORE_DATA_RETRIES {
+            let mut data_buf = vec![0u8; buf_size];
+            let mut req_len = data_buf.len() as u32;
+
+            // SAFETY: `data_buf` has `req_len` bytes of allocated capacity.
+            let status2 = unsafe {
+                RegQueryValueExW(
+                    key.0,
+                    wide_name.as_ptr(),
+                    ptr::null(),
+                    &raw mut val_type,
+                    data_buf.as_mut_ptr(),
+                    &raw mut req_len,
+                )
+            };
+
+            match status2 {
+                ERROR_SUCCESS => {
+                    let safe_len = (req_len as usize).min(data_buf.len());
+                    return RegReadResult::Ok(decode_reg_value(val_type, &data_buf[..safe_len]));
+                }
+                ERROR_MORE_DATA => {
+                    let next_size = (req_len as usize).max(buf_size.saturating_mul(2)).max(256);
+                    if next_size > MAX_REG_DATA_BYTES {
+                        return RegReadResult::Error(format!(
+                            "Registry value '{name}' grew beyond {MAX_REG_DATA_BYTES}-byte safety cap"
+                        ));
+                    }
+                    buf_size = next_size;
+                }
+                ERROR_FILE_NOT_FOUND => return RegReadResult::NotFound,
+                ERROR_ACCESS_DENIED => return RegReadResult::AccessDenied,
+                code => return RegReadResult::Error(format!("RegQueryValueExW failed: {code}")),
+            }
+        }
+
+        RegReadResult::Error(format!(
+            "RegQueryValueExW exceeded {MAX_MORE_DATA_RETRIES} retries for value '{name}'"
+        ))
     }
 }

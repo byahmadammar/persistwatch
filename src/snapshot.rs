@@ -147,6 +147,23 @@ pub fn load_diff_report(path: &Path) -> Result<DiffReport> {
     Ok(report)
 }
 
+/// Indexes snapshot entries by ID without silently dropping entries if duplicate IDs occur.
+fn index_entries_unique(entries: &[PersistenceEntry]) -> BTreeMap<String, &PersistenceEntry> {
+    let mut map = BTreeMap::new();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in entries {
+        let count = counts.entry(entry.id.as_str()).or_insert(0);
+        *count += 1;
+        let key = if *count == 1 {
+            entry.id.clone()
+        } else {
+            format!("{}#{count}", entry.id)
+        };
+        map.insert(key, entry);
+    }
+    map
+}
+
 /// Compares `baseline` against `current`, generating detailed field-level diffs
 /// and diff-specific security risk hints.
 pub fn diff_snapshots(
@@ -154,13 +171,8 @@ pub fn diff_snapshots(
     current: &ScanSnapshot,
     include_unchanged: bool,
 ) -> DiffReport {
-    let base_map: BTreeMap<&str, &PersistenceEntry> = baseline
-        .entries
-        .iter()
-        .map(|e| (e.id.as_str(), e))
-        .collect();
-    let curr_map: BTreeMap<&str, &PersistenceEntry> =
-        current.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+    let base_map = index_entries_unique(&baseline.entries);
+    let curr_map = index_entries_unique(&current.entries);
 
     let mut summary = DiffSummary::default();
     let mut items = Vec::new();
@@ -436,16 +448,32 @@ fn compare_entries(
         ));
     }
 
-    // Track significant metadata changes (e.g., browser extension permissions/version, service_dll, task triggers).
+    // Track significant security metadata changes across all 7 collectors (privilege escalation,
+    // COM hijacks, SilentProcessExit flags, service recovery/accounts, extension permissions/URLs).
     for key in [
         "service_dll",
         "start_mode",
+        "trigger_start",
         "failure_command",
+        "account",
         "triggers",
         "task_hidden",
+        "principal_user",
+        "run_level",
+        "com_clsid",
+        "com_hkcu_override",
+        "global_flag",
+        "reporting_mode",
+        "ifeo_use_filter",
+        "filter_full_path",
+        "winlogon_hkcu_override",
+        "winlogon_non_default",
         "permissions",
         "extension_version",
         "update_url",
+        "firefox_unsigned",
+        "policy_force_installed",
+        "sideloaded_or_unpacked",
     ] {
         let bv = base.metadata.get(key);
         let cv = curr.metadata.get(key);
@@ -457,7 +485,21 @@ fn compare_entries(
             });
             if matches!(
                 key,
-                "service_dll" | "failure_command" | "permissions" | "update_url"
+                "service_dll"
+                    | "failure_command"
+                    | "account"
+                    | "principal_user"
+                    | "run_level"
+                    | "com_clsid"
+                    | "com_hkcu_override"
+                    | "global_flag"
+                    | "reporting_mode"
+                    | "winlogon_hkcu_override"
+                    | "winlogon_non_default"
+                    | "permissions"
+                    | "update_url"
+                    | "firefox_unsigned"
+                    | "policy_force_installed"
             ) {
                 hints.push(RiskHint::new(
                     "DIFF_SECURITY_METADATA_CHANGED",
@@ -604,5 +646,98 @@ mod tests {
         assert_eq!(loaded.hostname, "HOST1");
         assert_eq!(loaded.entries.len(), 1);
         assert!(loaded.read_only);
+    }
+
+    #[test]
+    fn diffs_privilege_com_and_ifeo_metadata_and_preserves_duplicate_ids() {
+        let now = Utc::now();
+        let mut base_task = PersistenceEntry::new(Category::ScheduledTasks, r"\Custom", "Updater");
+        base_task
+            .metadata
+            .insert("principal_user".to_string(), r"CORP\User".to_string());
+        base_task
+            .metadata
+            .insert("run_level".to_string(), "LeastPrivilege".to_string());
+        base_task
+            .metadata
+            .insert("com_clsid".to_string(), "{1111}".to_string());
+        base_task
+            .metadata
+            .insert("account".to_string(), "LocalService".to_string());
+        base_task
+            .metadata
+            .insert("global_flag".to_string(), "0x0".to_string());
+        base_task
+            .metadata
+            .insert("reporting_mode".to_string(), "0x0".to_string());
+
+        let mut curr_task = base_task.clone();
+        curr_task
+            .metadata
+            .insert("principal_user".to_string(), "S-1-5-18".to_string());
+        curr_task
+            .metadata
+            .insert("run_level".to_string(), "HighestAvailable".to_string());
+        curr_task
+            .metadata
+            .insert("com_clsid".to_string(), "{9999}".to_string());
+        curr_task
+            .metadata
+            .insert("account".to_string(), "LocalSystem".to_string());
+        curr_task
+            .metadata
+            .insert("global_flag".to_string(), "0x200".to_string());
+        curr_task
+            .metadata
+            .insert("reporting_mode".to_string(), "0x1".to_string());
+
+        let base = ScanSnapshot::new(
+            now,
+            "H",
+            "windows",
+            "u",
+            "live",
+            vec![Category::ScheduledTasks],
+            vec![base_task.clone(), base_task],
+            vec![],
+        );
+        let curr = ScanSnapshot::new(
+            now,
+            "H",
+            "windows",
+            "u",
+            "live",
+            vec![Category::ScheduledTasks],
+            vec![curr_task.clone(), curr_task],
+            vec![],
+        );
+
+        let report = diff_snapshots(&base, &curr, false);
+        assert_eq!(
+            report.summary.changed, 2,
+            "both duplicate-ID entries must be preserved and diffed"
+        );
+        let fields: Vec<&str> = report.items[0]
+            .field_changes
+            .iter()
+            .map(|c| c.field.as_str())
+            .collect();
+        for expected in [
+            "metadata.principal_user",
+            "metadata.run_level",
+            "metadata.com_clsid",
+            "metadata.account",
+            "metadata.global_flag",
+            "metadata.reporting_mode",
+        ] {
+            assert!(
+                fields.contains(&expected),
+                "missing diff for {expected}: {fields:?}"
+            );
+        }
+        assert!(report.items[0]
+            .diff_risk_hints
+            .iter()
+            .any(|h| h.code == "DIFF_SECURITY_METADATA_CHANGED"));
     }
 }

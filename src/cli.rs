@@ -405,50 +405,69 @@ fn handle_tui(args: &TuiArgs) -> Result<()> {
 }
 
 fn handle_report(args: &ReportArgs) -> Result<()> {
-    // Support both ScanSnapshot and DiffReport JSON files seamlessly.
-    if let Ok(mut snapshot) = load_snapshot(&args.input) {
-        let mut diff = if let Some(base_path) = &args.baseline {
-            let base = load_snapshot(base_path)?;
-            Some(diff_snapshots(&base, &snapshot, false))
-        } else {
-            None
-        };
-        if args.redact {
-            snapshot = redact_snapshot(&snapshot);
-            diff = diff.map(|d| redact_diff(&d));
-        }
+    use crate::error::PersistWatchError;
 
-        if let Some(html_path) = &args.html {
-            write_snapshot_html(html_path, &snapshot, diff.as_ref())?;
-            println!("Wrote HTML report to {}", html_path.display());
-            if args.output.is_none() && args.format == OutputFormat::Table {
-                return Ok(());
+    // Support both ScanSnapshot and DiffReport JSON files seamlessly, while preserving
+    // explicit schema-version and filesystem I/O errors instead of masking them.
+    match load_snapshot(&args.input) {
+        Ok(mut snapshot) => {
+            let mut diff = if let Some(base_path) = &args.baseline {
+                let base = load_snapshot(base_path)?;
+                Some(diff_snapshots(&base, &snapshot, false))
+            } else {
+                None
+            };
+            if args.redact {
+                snapshot = redact_snapshot(&snapshot);
+                diff = diff.map(|d| redact_diff(&d));
             }
-        }
 
-        let rendered = render_snapshot_by_format(&snapshot, diff.as_ref(), args.format)?;
-        emit_output(&rendered, args.output.as_deref())
-    } else {
-        let mut diff = load_diff_report(&args.input).with_context(|| {
-            format!(
-                "Input '{}' is neither a valid PersistWatch snapshot nor diff JSON",
-                args.input.display()
-            )
-        })?;
-        if args.redact {
-            diff = redact_diff(&diff);
-        }
-
-        if let Some(html_path) = &args.html {
-            write_diff_html(html_path, &diff)?;
-            println!("Wrote HTML diff report to {}", html_path.display());
-            if args.output.is_none() && args.format == OutputFormat::Table {
-                return Ok(());
+            if let Some(html_path) = &args.html {
+                write_snapshot_html(html_path, &snapshot, diff.as_ref())?;
+                println!("Wrote HTML report to {}", html_path.display());
+                if args.output.is_none() && args.format == OutputFormat::Table {
+                    return Ok(());
+                }
             }
-        }
 
-        let rendered = render_diff_by_format(&diff, args.format)?;
-        emit_output(&rendered, args.output.as_deref())
+            let rendered = render_snapshot_by_format(&snapshot, diff.as_ref(), args.format)?;
+            emit_output(&rendered, args.output.as_deref())
+        }
+        Err(
+            err @ (PersistWatchError::UnsupportedSchemaVersion { .. }
+            | PersistWatchError::Io { .. }),
+        ) => Err(err.into()),
+        Err(_) => {
+            let mut diff = match load_diff_report(&args.input) {
+                Ok(d) => d,
+                Err(
+                    err @ (PersistWatchError::UnsupportedSchemaVersion { .. }
+                    | PersistWatchError::Io { .. }),
+                ) => return Err(err.into()),
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "Input '{}' is neither a valid PersistWatch snapshot nor diff JSON",
+                            args.input.display()
+                        )
+                    });
+                }
+            };
+            if args.redact {
+                diff = redact_diff(&diff);
+            }
+
+            if let Some(html_path) = &args.html {
+                write_diff_html(html_path, &diff)?;
+                println!("Wrote HTML diff report to {}", html_path.display());
+                if args.output.is_none() && args.format == OutputFormat::Table {
+                    return Ok(());
+                }
+            }
+
+            let rendered = render_diff_by_format(&diff, args.format)?;
+            emit_output(&rendered, args.output.as_deref())
+        }
     }
 }
 

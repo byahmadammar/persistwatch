@@ -53,9 +53,41 @@ impl CollectorContext<'_> {
         }
     }
 
-    /// Returns candidate Windows Startup folders `(scope_label, path)`.
+    /// Returns candidate Windows Startup folders `(scope_label, path)`, honoring
+    /// Registry `User Shell Folders` and `Shell Folders` redirections first (to catch
+    /// `T1547.001` Startup-folder hijacks) alongside the standard default paths.
     pub fn startup_folders(&self) -> Vec<(&'static str, PathBuf)> {
-        let mut folders = Vec::new();
+        let mut folders: Vec<(&'static str, PathBuf)> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+
+        let mut push_unique = |scope: &'static str, path: PathBuf| {
+            let key = path
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase();
+            if !key.is_empty() && !seen.contains(&key) {
+                seen.push(key);
+                folders.push((scope, path));
+            }
+        };
+
+        // 1. Registry-configured per-user Startup folder (User Shell Folders -> Shell Folders)
+        for subkey in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
+        ] {
+            if let RegReadResult::Ok(val) =
+                self.registry
+                    .get_value(RegHive::Hkcu, subkey, "Startup", RegView::View64)
+            {
+                if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let expanded = self.env.expand(raw);
+                    push_unique("User", self.resolve_fs_path(&expanded));
+                    break;
+                }
+            }
+        }
         if let Some(appdata) = self.env.get("APPDATA") {
             let p = PathBuf::from(appdata)
                 .join("Microsoft")
@@ -63,7 +95,24 @@ impl CollectorContext<'_> {
                 .join("Start Menu")
                 .join("Programs")
                 .join("Startup");
-            folders.push(("User", p));
+            push_unique("User", p);
+        }
+
+        // 2. Registry-configured All Users Startup folder (User Shell Folders -> Shell Folders)
+        for subkey in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
+        ] {
+            if let RegReadResult::Ok(val) =
+                self.registry
+                    .get_value(RegHive::Hklm, subkey, "Common Startup", RegView::View64)
+            {
+                if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let expanded = self.env.expand(raw);
+                    push_unique("All Users", self.resolve_fs_path(&expanded));
+                    break;
+                }
+            }
         }
         if let Some(progdata) = self.env.get("PROGRAMDATA") {
             let p = PathBuf::from(progdata)
@@ -72,8 +121,9 @@ impl CollectorContext<'_> {
                 .join("Start Menu")
                 .join("Programs")
                 .join("Startup");
-            folders.push(("All Users", p));
+            push_unique("All Users", p);
         }
+
         folders
     }
 

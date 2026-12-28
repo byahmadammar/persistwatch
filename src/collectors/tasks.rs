@@ -15,6 +15,7 @@ use crate::collectors::{Collector, CollectorContext, CollectorOutput};
 use crate::error::{PersistWatchError, Result};
 use crate::model::{Category, CollectorWarning, PersistenceEntry};
 use crate::path_util::{normalize_windows_path, parse_command_line};
+use crate::registry::{format_reg_path, RegHive, RegReadResult, RegView};
 
 /// Maximum Scheduled Task XML size read into memory (16 MiB).
 const MAX_TASK_XML_BYTES: usize = 16 * 1024 * 1024;
@@ -56,6 +57,7 @@ pub struct ParsedTaskXml {
     pub triggers: Vec<String>,
     pub exec_actions: Vec<TaskExecAction>,
     pub com_handlers: Vec<TaskComHandler>,
+    pub parse_warnings: Vec<String>,
 }
 
 /// An `<Exec>` action inside a Windows Scheduled Task.
@@ -168,6 +170,14 @@ impl Collector for ScheduledTasksCollector {
                 }
             };
 
+            for warn_msg in &parsed.parse_warnings {
+                out.warnings.push(CollectorWarning {
+                    category: Category::ScheduledTasks,
+                    location: task_path.clone(),
+                    message: warn_msg.clone(),
+                });
+            }
+
             if !parsed.enabled && !ctx.config.include_disabled {
                 continue;
             }
@@ -221,10 +231,36 @@ impl Collector for ScheduledTasksCollector {
                 };
                 let mut pe = PersistenceEntry::new(Category::ScheduledTasks, &folder, &name);
                 pe.enabled = parsed.enabled;
-                pe.command = Some(format!("COM CLSID {}", com.class_id));
                 pe.arguments.clone_from(&com.data);
                 pe.metadata
                     .insert("com_clsid".to_string(), com.class_id.clone());
+
+                if let Some(resolved) = resolve_com_clsid_server(&com.class_id, ctx) {
+                    pe.command = Some(format!(
+                        "COM CLSID {} -> {}",
+                        com.class_id, resolved.raw_server
+                    ));
+                    pe.target_path = Some(resolved.target_path);
+                    pe.metadata.insert(
+                        "com_server_type".to_string(),
+                        resolved.server_type.to_string(),
+                    );
+                    pe.metadata
+                        .insert("com_server_key".to_string(), resolved.registry_key);
+                    if let Some(host_exe) = resolved.host_executable {
+                        pe.metadata.insert("host_executable".to_string(), host_exe);
+                    }
+                    if let Some(treat_as) = resolved.treat_as_clsid {
+                        pe.metadata.insert("com_treat_as".to_string(), treat_as);
+                    }
+                    if resolved.is_hkcu_override {
+                        pe.metadata
+                            .insert("com_hkcu_override".to_string(), "true".to_string());
+                    }
+                } else {
+                    pe.command = Some(format!("COM CLSID {}", com.class_id));
+                }
+
                 populate_task_metadata(&mut pe, &parsed, &triggers_summary, path, "ComHandler");
                 out.entries.push(pe);
             }
@@ -232,6 +268,157 @@ impl Collector for ScheduledTasksCollector {
 
         out
     }
+}
+
+struct ResolvedComServer {
+    raw_server: String,
+    target_path: String,
+    host_executable: Option<String>,
+    server_type: &'static str,
+    registry_key: String,
+    is_hkcu_override: bool,
+    treat_as_clsid: Option<String>,
+}
+
+/// Resolves a COM `<ComHandler>` CLSID against `HKCU` first (catching COM hijacks) and
+/// then `HKLM` across both 64-bit and `WOW6432Node` `InprocServer32` / `LocalServer32`
+/// keys, following at most one `TreatAs` redirection if present.
+fn resolve_com_clsid_server(clsid: &str, ctx: &CollectorContext<'_>) -> Option<ResolvedComServer> {
+    let trimmed = clsid.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Check TreatAs redirection (HKCU first, then HKLM), max 1 hop.
+    let (effective_clsid, treat_as_clsid, treat_as_hkcu) = find_com_treat_as(trimmed, ctx)
+        .map_or_else(
+            || (trimmed.to_string(), None, false),
+            |(target, is_hkcu)| (target.clone(), Some(target), is_hkcu),
+        );
+
+    let candidates: [(RegHive, String, &'static str, bool, bool); 8] = [
+        (
+            RegHive::Hkcu,
+            format!(r"SOFTWARE\Classes\CLSID\{effective_clsid}\InprocServer32"),
+            "InprocServer32",
+            true,
+            false,
+        ),
+        (
+            RegHive::Hkcu,
+            format!(r"SOFTWARE\Classes\CLSID\{effective_clsid}\LocalServer32"),
+            "LocalServer32",
+            true,
+            true,
+        ),
+        (
+            RegHive::Hkcu,
+            format!(r"SOFTWARE\Classes\WOW6432Node\CLSID\{effective_clsid}\InprocServer32"),
+            "InprocServer32 (WOW64)",
+            true,
+            false,
+        ),
+        (
+            RegHive::Hkcu,
+            format!(r"SOFTWARE\Classes\WOW6432Node\CLSID\{effective_clsid}\LocalServer32"),
+            "LocalServer32 (WOW64)",
+            true,
+            true,
+        ),
+        (
+            RegHive::Hklm,
+            format!(r"SOFTWARE\Classes\CLSID\{effective_clsid}\InprocServer32"),
+            "InprocServer32",
+            false,
+            false,
+        ),
+        (
+            RegHive::Hklm,
+            format!(r"SOFTWARE\Classes\CLSID\{effective_clsid}\LocalServer32"),
+            "LocalServer32",
+            false,
+            true,
+        ),
+        (
+            RegHive::Hklm,
+            format!(r"SOFTWARE\Classes\WOW6432Node\CLSID\{effective_clsid}\InprocServer32"),
+            "InprocServer32 (WOW64)",
+            false,
+            false,
+        ),
+        (
+            RegHive::Hklm,
+            format!(r"SOFTWARE\Classes\WOW6432Node\CLSID\{effective_clsid}\LocalServer32"),
+            "LocalServer32 (WOW64)",
+            false,
+            true,
+        ),
+    ];
+
+    for (hive, subkey, server_type, is_hkcu, is_local_server) in candidates {
+        if let RegReadResult::Ok(val) = ctx.registry.get_value(hive, &subkey, "", RegView::View64) {
+            if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let (target_path, host_executable) = if is_local_server {
+                    let parsed = parse_command_line(raw, ctx.env);
+                    if let Some(hosted) = parsed.hosted_target {
+                        (hosted, Some(parsed.executable))
+                    } else {
+                        (parsed.executable, None)
+                    }
+                } else {
+                    (normalize_windows_path(raw, ctx.env), None)
+                };
+
+                if !target_path.is_empty() {
+                    return Some(ResolvedComServer {
+                        raw_server: raw.to_string(),
+                        target_path,
+                        host_executable,
+                        server_type,
+                        registry_key: format_reg_path(hive, &subkey),
+                        is_hkcu_override: is_hkcu || treat_as_hkcu,
+                        treat_as_clsid,
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn find_com_treat_as(clsid: &str, ctx: &CollectorContext<'_>) -> Option<(String, bool)> {
+    for (hive, subkey, is_hkcu) in [
+        (
+            RegHive::Hkcu,
+            format!(r"SOFTWARE\Classes\CLSID\{clsid}\TreatAs"),
+            true,
+        ),
+        (
+            RegHive::Hkcu,
+            format!(r"SOFTWARE\Classes\WOW6432Node\CLSID\{clsid}\TreatAs"),
+            true,
+        ),
+        (
+            RegHive::Hklm,
+            format!(r"SOFTWARE\Classes\CLSID\{clsid}\TreatAs"),
+            false,
+        ),
+        (
+            RegHive::Hklm,
+            format!(r"SOFTWARE\Classes\WOW6432Node\CLSID\{clsid}\TreatAs"),
+            false,
+        ),
+    ] {
+        if let RegReadResult::Ok(val) = ctx.registry.get_value(hive, &subkey, "", RegView::View64) {
+            if let Some(target) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !target.eq_ignore_ascii_case(clsid) {
+                    return Some((target.to_string(), is_hkcu));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn populate_task_metadata(
@@ -349,11 +536,25 @@ pub fn parse_task_xml_str(xml: &str, source_name: &str) -> Result<ParsedTaskXml>
             Ok(Event::Text(e)) => {
                 text_buf.push_str(&e.xml10_content());
             }
-            Ok(Event::GeneralRef(e)) => {
-                if let Some(resolved) = resolve_xml_entity(&e.into_inner()) {
-                    text_buf.push_str(resolved);
+            Ok(Event::GeneralRef(e)) => match e.resolve_char_ref() {
+                Ok(Some(ch)) => text_buf.push(ch),
+                Ok(None) => {
+                    let entity_name = e.into_inner();
+                    if let Some(resolved) = resolve_xml_entity(&entity_name) {
+                        text_buf.push_str(resolved);
+                    } else {
+                        task.parse_warnings.push(format!(
+                            "Unrecognized XML entity '&{entity_name};' in task XML"
+                        ));
+                    }
                 }
-            }
+                Err(err) => {
+                    let raw_ref = e.into_inner();
+                    task.parse_warnings.push(format!(
+                        "Invalid numeric XML character reference '&{raw_ref};': {err}"
+                    ));
+                }
+            },
             Ok(Event::End(ref e)) => {
                 let tag = local_name(e.name().as_ref());
                 let trimmed = text_buf.trim();
@@ -604,6 +805,89 @@ mod tests {
         assert_eq!(
             parsed.com_handlers[0].class_id,
             "{12345678-1234-1234-1234-1234567890AB}"
+        );
+    }
+
+    #[test]
+    fn decodes_numeric_xml_char_refs_and_resolves_com_handler_hkcu_hijack() {
+        use crate::registry::RegValue;
+
+        // 1. Numeric character references (`&#x70;`, `&#x2d;`, `&#45;`) must decode cleanly.
+        let obf_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Task>
+  <Settings><Enabled>true</Enabled></Settings>
+  <Actions>
+    <Exec>
+      <Command>&#x70;owershell.exe</Command>
+      <Arguments>&#x2d;Enc JABhAA== &#45;W Hidden</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#;
+        let parsed = parse_task_xml_str(obf_xml, "ObfTask").expect("parse numeric refs");
+        assert_eq!(parsed.exec_actions.len(), 1);
+        assert_eq!(parsed.exec_actions[0].command, "powershell.exe");
+        assert_eq!(
+            parsed.exec_actions[0].arguments.as_deref(),
+            Some("-Enc JABhAA== -W Hidden")
+        );
+        assert_eq!(parsed.parse_warnings, Vec::<String>::new());
+
+        // 2. ComHandler CLSID resolves HKCU InprocServer32 ahead of HKLM (detecting COM hijack).
+        let dir = TempDir::new().unwrap();
+        let env = EnvMap::for_root(dir.path());
+        let tasks_dir = PathBuf::from(env.system_root()).join("System32/Tasks");
+        fs::create_dir_all(&tasks_dir).unwrap();
+        let clsid = "{AAAA1111-2222-3333-4444-555566667777}";
+        fs::write(
+            tasks_dir.join("ComPersist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<Task>
+  <RegistrationInfo><Author>Microsoft Corporation</Author><URI>\ComPersist</URI></RegistrationInfo>
+  <Settings><Enabled>true</Enabled></Settings>
+  <Actions>
+    <ComHandler><ClassId>{clsid}</ClassId></ComHandler>
+  </Actions>
+</Task>"#
+            ),
+        )
+        .unwrap();
+
+        let subkey = format!(r"SOFTWARE\Classes\CLSID\{clsid}\InprocServer32");
+        let mut reg = InMemoryRegistry::new();
+        reg.set_value(
+            RegHive::Hklm,
+            &subkey,
+            "",
+            RegValue::String(r"C:\Windows\System32\legit_com.dll".to_string()),
+        );
+        reg.set_value(
+            RegHive::Hkcu,
+            &subkey,
+            "",
+            RegValue::String(r"C:\Users\Public\hijack_com.dll".to_string()),
+        );
+
+        let cfg = CollectorConfig {
+            offline_root: Some(dir.path().to_path_buf()),
+            ..CollectorConfig::default()
+        };
+        let ctx = CollectorContext {
+            registry: &reg,
+            env: &env,
+            config: &cfg,
+        };
+
+        let out = ScheduledTasksCollector.collect(&ctx);
+        assert_eq!(out.entries.len(), 1);
+        let com = &out.entries[0];
+        assert_eq!(
+            com.target_path.as_deref(),
+            Some(r"C:\Users\Public\hijack_com.dll")
+        );
+        assert_eq!(
+            com.metadata.get("com_hkcu_override").map(String::as_str),
+            Some("true")
         );
     }
 }

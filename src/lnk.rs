@@ -22,8 +22,15 @@ const FLAG_HAS_WORKING_DIR: u32 = 1 << 4;
 const FLAG_HAS_ARGUMENTS: u32 = 1 << 5;
 const FLAG_HAS_ICON_LOCATION: u32 = 1 << 6;
 const FLAG_IS_UNICODE: u32 = 1 << 7;
+const FLAG_FORCE_NO_LINK_INFO: u32 = 1 << 8;
 
 const LINK_INFO_VOLUME_ID_AND_LOCAL_BASE_PATH: u32 = 1 << 0;
+const LINK_INFO_COMMON_NETWORK_RELATIVE_LINK_AND_PATH_SUFFIX: u32 = 1 << 1;
+
+/// `ExtraData` block signature for `EnvironmentVariableDataBlock` (MS-SHLLINK 2.5.4).
+const EXTRA_DATA_ENV_VARIABLE_SIG: u32 = 0xA000_0001;
+/// Exact size of an `EnvironmentVariableDataBlock` (4 + 4 + 260 + 520 = 788 bytes).
+const ENV_VARIABLE_BLOCK_MIN_SIZE: usize = 0x0314;
 
 /// Parsed metadata extracted from a Windows `.lnk` file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,9 +109,11 @@ pub fn parse_lnk_bytes(data: &[u8], source_name: &str) -> Result<LnkInfo> {
 
     let link_flags = read_u32_le(data, 20)?;
     let is_unicode = (link_flags & FLAG_IS_UNICODE) != 0;
+    let force_no_link_info = (link_flags & FLAG_FORCE_NO_LINK_INFO) != 0;
 
     let mut cursor = LNK_HEADER_SIZE as usize;
     let mut info = LnkInfo::default();
+    let mut id_list_slice: Option<&[u8]> = None;
 
     // 1. Optional LinkTargetIDList
     if (link_flags & FLAG_HAS_LINK_TARGET_ID_LIST) != 0 {
@@ -112,57 +121,82 @@ pub fn parse_lnk_bytes(data: &[u8], source_name: &str) -> Result<LnkInfo> {
             return Ok(info);
         }
         let id_list_size = usize::from(read_u16_le(data, cursor)?);
-        cursor = cursor.saturating_add(2).saturating_add(id_list_size);
-        if cursor > data.len() {
+        let list_start = cursor.saturating_add(2);
+        let list_end = list_start.saturating_add(id_list_size);
+        if list_end > data.len() {
             return Ok(info);
         }
+        id_list_slice = Some(&data[list_start..list_end]);
+        cursor = list_end;
     }
 
-    // 2. Optional LinkInfo (contains LocalBasePath / LocalBasePathUnicode)
+    // 2. Optional LinkInfo (contains LocalBasePath and/or CommonNetworkRelativeLink UNC path)
     if (link_flags & FLAG_HAS_LINK_INFO) != 0 && cursor + 4 <= data.len() {
         let link_info_size = read_u32_le(data, cursor)? as usize;
-        if link_info_size >= 28 && cursor.saturating_add(link_info_size) <= data.len() {
-            let section = &data[cursor..cursor + link_info_size];
-            info.target_path = parse_link_info_local_path(section);
-        }
-        cursor = cursor.saturating_add(link_info_size);
-        if cursor > data.len() {
+        if link_info_size < 4 || cursor.saturating_add(link_info_size) > data.len() {
             return Ok(info);
         }
+        if !force_no_link_info && link_info_size >= 28 {
+            let section = &data[cursor..cursor + link_info_size];
+            info.target_path = parse_link_info_path(section);
+        }
+        cursor = cursor.saturating_add(link_info_size);
     }
 
-    // 3. Optional StringData sections (fixed MS-SHLLINK ordering)
+    // 3. Optional StringData sections (fixed MS-SHLLINK ordering; abort on any bounds failure
+    //    so malformed/truncated files never read subsequent sections from a stale cursor).
+    let mut string_data_ok = true;
     if (link_flags & FLAG_HAS_NAME) != 0 {
         if let Some((val, next)) = read_counted_string(data, cursor, is_unicode) {
             info.description = non_empty(&val);
             cursor = next;
+        } else {
+            string_data_ok = false;
         }
     }
-    if (link_flags & FLAG_HAS_RELATIVE_PATH) != 0 {
+    if string_data_ok && (link_flags & FLAG_HAS_RELATIVE_PATH) != 0 {
         if let Some((val, next)) = read_counted_string(data, cursor, is_unicode) {
             info.relative_path = non_empty(&val);
             cursor = next;
+        } else {
+            string_data_ok = false;
         }
     }
-    if (link_flags & FLAG_HAS_WORKING_DIR) != 0 {
+    if string_data_ok && (link_flags & FLAG_HAS_WORKING_DIR) != 0 {
         if let Some((val, next)) = read_counted_string(data, cursor, is_unicode) {
             info.working_dir = non_empty(&val);
             cursor = next;
+        } else {
+            string_data_ok = false;
         }
     }
-    if (link_flags & FLAG_HAS_ARGUMENTS) != 0 {
+    if string_data_ok && (link_flags & FLAG_HAS_ARGUMENTS) != 0 {
         if let Some((val, next)) = read_counted_string(data, cursor, is_unicode) {
             info.arguments = non_empty(&val);
             cursor = next;
+        } else {
+            string_data_ok = false;
         }
     }
-    if (link_flags & FLAG_HAS_ICON_LOCATION) != 0 {
-        if let Some((val, _next)) = read_counted_string(data, cursor, is_unicode) {
+    if string_data_ok && (link_flags & FLAG_HAS_ICON_LOCATION) != 0 {
+        if let Some((val, next)) = read_counted_string(data, cursor, is_unicode) {
             info.icon_location = non_empty(&val);
+            cursor = next;
+        } else {
+            string_data_ok = false;
         }
     }
 
-    // Fallback: if LinkInfo had no local path, reconstruct from WorkingDir + RelativePath.
+    // 4. Optional ExtraData TLV blocks (e.g., 0xA0000001 EnvironmentVariableDataBlock).
+    if string_data_ok {
+        if let Some(env_target) = parse_extra_data_env_target(data, cursor) {
+            if info.target_path.is_none() || force_no_link_info {
+                info.target_path = Some(env_target);
+            }
+        }
+    }
+
+    // 5. Fallback: reconstruct from WorkingDir + RelativePath, or LinkTargetIDList items.
     if info.target_path.is_none() {
         if let Some(rel) = &info.relative_path {
             if rel.contains(':') || rel.starts_with(r"\\") {
@@ -174,34 +208,173 @@ pub fn parse_lnk_bytes(data: &[u8], source_name: &str) -> Result<LnkInfo> {
             } else {
                 info.target_path = Some(rel.clone());
             }
+        } else if let Some(idlist) = id_list_slice {
+            info.target_path = parse_idlist_fallback_path(idlist);
         }
     }
 
     Ok(info)
 }
 
-fn parse_link_info_local_path(section: &[u8]) -> Option<String> {
+fn parse_link_info_path(section: &[u8]) -> Option<String> {
     let header_size = read_u32_le(section, 4).ok()? as usize;
     let flags = read_u32_le(section, 8).ok()?;
-    if (flags & LINK_INFO_VOLUME_ID_AND_LOCAL_BASE_PATH) == 0 {
-        return None;
-    }
 
-    // Prefer Unicode offsets when LinkInfoHeaderSize >= 0x24.
-    if header_size >= 0x24 && section.len() >= 36 {
-        let local_base_u_off = read_u32_le(section, 28).ok()? as usize;
-        let common_suffix_u_off = read_u32_le(section, 32).ok()? as usize;
-        if let Some(base) = read_utf16_nul(section, local_base_u_off) {
-            let suffix = read_utf16_nul(section, common_suffix_u_off).unwrap_or_default();
-            return non_empty(&combine_base_and_suffix(&base, &suffix));
+    // 1. Local volume path (VolumeIDAndLocalBasePath)
+    if (flags & LINK_INFO_VOLUME_ID_AND_LOCAL_BASE_PATH) != 0 {
+        if header_size >= 0x24 && section.len() >= 36 {
+            let local_base_u_off = read_u32_le(section, 28).ok()? as usize;
+            let common_suffix_u_off = read_u32_le(section, 32).ok()? as usize;
+            if let Some(base) = read_utf16_nul(section, local_base_u_off) {
+                let suffix = read_utf16_nul(section, common_suffix_u_off).unwrap_or_default();
+                if let Some(combined) = non_empty(&combine_base_and_suffix(&base, &suffix)) {
+                    return Some(combined);
+                }
+            }
+        }
+
+        let local_base_off = read_u32_le(section, 16).ok()? as usize;
+        let common_suffix_off = read_u32_le(section, 24).ok()? as usize;
+        if let Some(base) = read_ansi_nul(section, local_base_off) {
+            let suffix = read_ansi_nul(section, common_suffix_off).unwrap_or_default();
+            if let Some(combined) = non_empty(&combine_base_and_suffix(&base, &suffix)) {
+                return Some(combined);
+            }
         }
     }
 
-    let local_base_off = read_u32_le(section, 16).ok()? as usize;
-    let common_suffix_off = read_u32_le(section, 24).ok()? as usize;
-    let base = read_ansi_nul(section, local_base_off)?;
-    let suffix = read_ansi_nul(section, common_suffix_off).unwrap_or_default();
-    non_empty(&combine_base_and_suffix(&base, &suffix))
+    // 2. Network UNC share path (CommonNetworkRelativeLinkAndPathSuffix)
+    if (flags & LINK_INFO_COMMON_NETWORK_RELATIVE_LINK_AND_PATH_SUFFIX) != 0 {
+        let cnrl_off = read_u32_le(section, 20).ok()? as usize;
+        if cnrl_off >= 28 && cnrl_off.saturating_add(20) <= section.len() {
+            let cnrl_slice = &section[cnrl_off..];
+            let cnrl_size = read_u32_le(cnrl_slice, 0).ok()? as usize;
+            if cnrl_size >= 20 && cnrl_size <= cnrl_slice.len() {
+                let cnrl = &cnrl_slice[..cnrl_size];
+                let net_name_off = read_u32_le(cnrl, 8).ok()? as usize;
+                let net_name = if net_name_off > 0x14 && cnrl.len() >= 24 {
+                    let net_name_u_off = read_u32_le(cnrl, 20).ok()? as usize;
+                    read_utf16_nul(cnrl, net_name_u_off)
+                        .or_else(|| read_ansi_nul(cnrl, net_name_off))
+                } else {
+                    read_ansi_nul(cnrl, net_name_off)
+                };
+
+                if let Some(share) = net_name.and_then(|s| non_empty(&s)) {
+                    let suffix = if header_size >= 0x24 && section.len() >= 36 {
+                        let common_suffix_u_off = read_u32_le(section, 32).ok()? as usize;
+                        read_utf16_nul(section, common_suffix_u_off).or_else(|| {
+                            let common_suffix_off = read_u32_le(section, 24).ok()? as usize;
+                            read_ansi_nul(section, common_suffix_off)
+                        })
+                    } else {
+                        let common_suffix_off = read_u32_le(section, 24).ok()? as usize;
+                        read_ansi_nul(section, common_suffix_off)
+                    }
+                    .unwrap_or_default();
+
+                    return non_empty(&combine_base_and_suffix(&share, &suffix));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Scans MS-SHLLINK `ExtraData` TLV blocks starting at `offset` and extracts the target
+/// path from an `EnvironmentVariableDataBlock` (`0xA0000001`), preferring Unicode.
+fn parse_extra_data_env_target(data: &[u8], mut cursor: usize) -> Option<String> {
+    while cursor.saturating_add(4) <= data.len() {
+        let block_size = read_u32_le(data, cursor).ok()? as usize;
+        // TerminalBlock has BlockSize < 4 (normally 0x00000000).
+        if block_size < 4 {
+            break;
+        }
+        if block_size < 8 || cursor.saturating_add(block_size) > data.len() {
+            break;
+        }
+        let block_sig = read_u32_le(data, cursor + 4).ok()?;
+        if block_sig == EXTRA_DATA_ENV_VARIABLE_SIG && block_size >= ENV_VARIABLE_BLOCK_MIN_SIZE {
+            let block = &data[cursor..cursor + block_size];
+            // Offset 268..788 = TargetUnicode (260 UTF-16LE code units); 8..268 = TargetAnsi.
+            if let Some(u) = read_utf16_nul_bounded(&block[268..788]).and_then(|s| non_empty(&s)) {
+                return Some(u);
+            }
+            if let Some(a) = read_ansi_nul_bounded(&block[8..268]).and_then(|s| non_empty(&s)) {
+                return Some(a);
+            }
+        }
+        cursor = cursor.saturating_add(block_size);
+    }
+    None
+}
+
+/// Best-effort fallback extracting drive + file/directory segments from a `LinkTargetIDList`
+/// when `LinkInfo`, `EnvironmentVariableDataBlock`, and `RelativePath` are all absent.
+fn parse_idlist_fallback_path(idlist: &[u8]) -> Option<String> {
+    let mut cursor = 0usize;
+    let mut segments: Vec<String> = Vec::new();
+
+    while cursor + 2 <= idlist.len() {
+        let item_size = usize::from(u16::from_le_bytes([idlist[cursor], idlist[cursor + 1]]));
+        if item_size == 0 {
+            break;
+        }
+        if item_size < 3 || cursor.saturating_add(item_size) > idlist.len() {
+            break;
+        }
+        let item = &idlist[cursor..cursor + item_size];
+        let kind = item[2] & 0x70;
+        if kind == 0x20 {
+            // Volume / drive root item (e.g., `C:\`)
+            if let Some(drive) = read_ansi_nul_bounded(&item[3..]).and_then(|s| non_empty(&s)) {
+                if drive.len() >= 2 && drive.as_bytes()[1] == b':' {
+                    segments.push(drive.trim_end_matches('\\').to_string());
+                }
+            }
+        } else if kind == 0x30 && item.len() > 14 {
+            // File / directory entry: prefer BEEF0004 Unicode long name, fallback to ANSI short name.
+            let name = extract_beef0004_unicode_name(item)
+                .or_else(|| read_ansi_nul_bounded(&item[14..]))
+                .and_then(|s| non_empty(&s));
+            if let Some(n) = name {
+                segments.push(n);
+            }
+        }
+        cursor = cursor.saturating_add(item_size);
+    }
+
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments.join("\\"))
+    }
+}
+
+fn extract_beef0004_unicode_name(item: &[u8]) -> Option<String> {
+    // Look for the Windows Shell extension block signature `0xBEEF0004` (LE: 04 00 EF BE).
+    let sig = [0x04u8, 0x00, 0xEF, 0xBE];
+    let pos = item.windows(4).position(|w| w == sig)?;
+    // Extension block layout starting at `pos - 4`:
+    //   0..2: ext_size, 2..4: ext_version, 4..8: signature (0xBEEF0004)
+    if pos < 4 {
+        return None;
+    }
+    let ext_start = pos - 4;
+    let ext_version = u16::from_le_bytes([item[ext_start + 2], item[ext_start + 3]]);
+    let name_rel = match ext_version {
+        0x0003 => 20,
+        0x0007 => 38,
+        0x0008 => 42,
+        0x0009 => 46,
+        _ => return None,
+    };
+    let name_off = ext_start.checked_add(name_rel)?;
+    if name_off >= item.len() {
+        return None;
+    }
+    read_utf16_nul_bounded(&item[name_off..])
 }
 
 fn combine_base_and_suffix(base: &str, suffix: &str) -> String {
@@ -240,6 +413,30 @@ fn read_counted_string(data: &[u8], offset: usize, is_unicode: bool) -> Option<(
         }
         let text = String::from_utf8_lossy(&data[start..end]).into_owned();
         Some((text, end))
+    }
+}
+
+fn read_ansi_nul_bounded(slice: &[u8]) -> Option<String> {
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    if end == 0 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&slice[..end]).into_owned())
+}
+
+fn read_utf16_nul_bounded(slice: &[u8]) -> Option<String> {
+    let mut units = Vec::new();
+    for pair in slice.chunks_exact(2) {
+        let u = u16::from_le_bytes([pair[0], pair[1]]);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    if units.is_empty() {
+        None
+    } else {
+        Some(String::from_utf16_lossy(&units))
     }
 }
 
@@ -445,5 +642,90 @@ pub(crate) mod tests {
             info.icon_file.as_deref(),
             Some(r"C:\Windows\System32\shell32.dll")
         );
+    }
+
+    #[test]
+    fn parses_common_network_relative_link_unc_and_extra_data_env_block() {
+        // 1. CommonNetworkRelativeLink (UNC path `\\attacker\share\payload.exe`)
+        let mut unc_buf = vec![0u8; 76];
+        unc_buf[0..4].copy_from_slice(&LNK_HEADER_SIZE.to_le_bytes());
+        unc_buf[4..20].copy_from_slice(&LNK_CLSID);
+        unc_buf[20..24].copy_from_slice(&FLAG_HAS_LINK_INFO.to_le_bytes());
+
+        let share = b"\\\\attacker\\share\0";
+        let suffix = b"payload.exe\0";
+        let mut cnrl = Vec::new();
+        let cnrl_size: u32 = 20 + share.len() as u32;
+        cnrl.extend_from_slice(&cnrl_size.to_le_bytes());
+        cnrl.extend_from_slice(&0x0000_0002u32.to_le_bytes()); // ValidNetType
+        cnrl.extend_from_slice(&20u32.to_le_bytes()); // NetNameOffset
+        cnrl.extend_from_slice(&0u32.to_le_bytes()); // DeviceNameOffset
+        cnrl.extend_from_slice(&0x0002_0000u32.to_le_bytes()); // WNNC_NET_LANMAN
+        cnrl.extend_from_slice(share);
+
+        let cnrl_offset: u32 = 28;
+        let common_suffix_offset: u32 = cnrl_offset + cnrl.len() as u32;
+        let link_info_size: u32 = common_suffix_offset + suffix.len() as u32;
+        let mut li = Vec::new();
+        li.extend_from_slice(&link_info_size.to_le_bytes());
+        li.extend_from_slice(&28u32.to_le_bytes());
+        li.extend_from_slice(&LINK_INFO_COMMON_NETWORK_RELATIVE_LINK_AND_PATH_SUFFIX.to_le_bytes());
+        li.extend_from_slice(&0u32.to_le_bytes());
+        li.extend_from_slice(&0u32.to_le_bytes());
+        li.extend_from_slice(&cnrl_offset.to_le_bytes());
+        li.extend_from_slice(&common_suffix_offset.to_le_bytes());
+        li.extend_from_slice(&cnrl);
+        li.extend_from_slice(suffix);
+        unc_buf.extend_from_slice(&li);
+
+        let unc_parsed = parse_lnk_bytes(&unc_buf, "unc.lnk").expect("valid unc lnk");
+        assert_eq!(
+            unc_parsed.target_path.as_deref(),
+            Some(r"\\attacker\share\payload.exe")
+        );
+
+        // 2. ExtraData 0xA0000001 EnvironmentVariableDataBlock (no LinkInfo!)
+        let mut env_buf = vec![0u8; 76];
+        env_buf[0..4].copy_from_slice(&LNK_HEADER_SIZE.to_le_bytes());
+        env_buf[4..20].copy_from_slice(&LNK_CLSID);
+        env_buf[20..24].copy_from_slice(&(FLAG_IS_UNICODE | FLAG_HAS_ARGUMENTS).to_le_bytes());
+
+        // StringData: Arguments = "--stealth"
+        let arg_units: Vec<u16> = "--stealth".encode_utf16().collect();
+        env_buf.extend_from_slice(&(arg_units.len() as u16).to_le_bytes());
+        for u in arg_units {
+            env_buf.extend_from_slice(&u.to_le_bytes());
+        }
+
+        // ExtraData: 0xA0000001 EnvironmentVariableDataBlock (788 bytes) + terminal 0
+        let mut block = vec![0u8; ENV_VARIABLE_BLOCK_MIN_SIZE];
+        block[0..4].copy_from_slice(&(ENV_VARIABLE_BLOCK_MIN_SIZE as u32).to_le_bytes());
+        block[4..8].copy_from_slice(&EXTRA_DATA_ENV_VARIABLE_SIG.to_le_bytes());
+        let env_target = r"%APPDATA%\Hidden\beacon.exe";
+        for (i, &b) in env_target.as_bytes().iter().enumerate() {
+            block[8 + i] = b;
+        }
+        for (i, u) in env_target.encode_utf16().enumerate() {
+            let off = 268 + i * 2;
+            block[off..off + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        env_buf.extend_from_slice(&block);
+        env_buf.extend_from_slice(&0u32.to_le_bytes()); // TerminalBlock
+
+        let env_parsed = parse_lnk_bytes(&env_buf, "env.lnk").expect("valid env lnk");
+        assert_eq!(env_parsed.target_path.as_deref(), Some(env_target));
+        assert_eq!(env_parsed.arguments.as_deref(), Some("--stealth"));
+
+        // 3. Truncated StringData must abort parsing subsequent sections instead of reading garbage
+        let mut corrupt = vec![0u8; 76];
+        corrupt[0..4].copy_from_slice(&LNK_HEADER_SIZE.to_le_bytes());
+        corrupt[4..20].copy_from_slice(&LNK_CLSID);
+        corrupt[20..24].copy_from_slice(&(FLAG_HAS_NAME | FLAG_HAS_ARGUMENTS).to_le_bytes());
+        // Name declares 500 bytes when only 4 bytes follow -> must abort, leaving arguments = None.
+        corrupt.extend_from_slice(&500u16.to_le_bytes());
+        corrupt.extend_from_slice(&[1u8, 0, b'X', b'Y']);
+        let corrupt_parsed = parse_lnk_bytes(&corrupt, "corrupt.lnk").expect("graceful abort");
+        assert!(corrupt_parsed.description.is_none());
+        assert!(corrupt_parsed.arguments.is_none());
     }
 }

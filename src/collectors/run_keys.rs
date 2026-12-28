@@ -5,7 +5,7 @@ use crate::collectors::{
     read_startup_approved_disabled, Collector, CollectorContext, CollectorOutput,
 };
 use crate::model::{Category, CollectorWarning, PersistenceEntry};
-use crate::path_util::{parse_command_line, strip_runonce_prefix};
+use crate::path_util::{normalize_windows_path, parse_command_line, strip_runonce_prefix};
 use crate::registry::{format_reg_path, RegHive, RegReadResult, RegView};
 
 /// Standard Run / `RunOnce` registry locations to audit in read-only mode.
@@ -198,6 +198,14 @@ impl Collector for RunKeysCollector {
                     });
                     break;
                 }
+                RegReadResult::OfflineUnavailable => {
+                    out.warnings.push(CollectorWarning {
+                        category: Category::RunKeys,
+                        location: location.clone(),
+                        message: "Live host Windows Registry hives were intentionally skipped in --offline-root mode".to_string(),
+                    });
+                    break;
+                }
                 RegReadResult::Error(msg) => {
                     out.warnings.push(CollectorWarning {
                         category: Category::RunKeys,
@@ -226,23 +234,75 @@ impl Collector for RunKeysCollector {
                                 let Some(raw_cmd) = val_data.as_str() else {
                                     continue;
                                 };
-                                // RunOnceEx commands can be formatted as `||cmd.exe /c ...` or `dll.dll|EntryPoint`
-                                let normalized_cmd = raw_cmd.trim_start_matches('|').trim();
-                                if normalized_cmd.is_empty() {
+                                let trimmed = raw_cmd.trim();
+                                if trimmed.is_empty() {
                                     continue;
                                 }
-                                let entry = build_run_entry(
-                                    &child_loc,
-                                    &val_name,
-                                    &val_name,
-                                    normalized_cmd,
-                                    spec.hive.short_name(),
-                                    spec.kind,
-                                    true,
-                                    false,
-                                    false,
-                                    ctx,
-                                );
+                                // RunOnceEx syntax:
+                                // - `||cmd.exe /c ...` (leading `||`): shell command execution
+                                // - `dll.dll|ExportName[|args]` (no leading `|`): LoadLibrary + GetProcAddress
+                                let entry = if trimmed.starts_with('|') {
+                                    let normalized_cmd = trimmed.trim_start_matches('|').trim();
+                                    if normalized_cmd.is_empty() {
+                                        continue;
+                                    }
+                                    build_run_entry(
+                                        &child_loc,
+                                        &val_name,
+                                        &val_name,
+                                        normalized_cmd,
+                                        spec.hive.short_name(),
+                                        spec.kind,
+                                        true,
+                                        false,
+                                        false,
+                                        ctx,
+                                    )
+                                } else if let Some((dll_part, export_part)) =
+                                    trimmed.split_once('|')
+                                {
+                                    let dll_clean = dll_part.trim();
+                                    if dll_clean.is_empty() {
+                                        continue;
+                                    }
+                                    let norm_dll = normalize_windows_path(dll_clean, ctx.env);
+                                    let mut entry = PersistenceEntry::new(
+                                        Category::RunKeys,
+                                        &child_loc,
+                                        &val_name,
+                                    );
+                                    entry.command = Some(trimmed.to_string());
+                                    entry.target_path = Some(norm_dll);
+                                    let export_clean = export_part.trim();
+                                    if !export_clean.is_empty() {
+                                        entry.arguments = Some(export_clean.to_string());
+                                        entry.metadata.insert(
+                                            "runonceex_dll_export".to_string(),
+                                            export_clean.to_string(),
+                                        );
+                                    }
+                                    entry.metadata.insert(
+                                        "registry_hive".to_string(),
+                                        spec.hive.short_name().to_string(),
+                                    );
+                                    entry
+                                        .metadata
+                                        .insert("key_kind".to_string(), spec.kind.to_string());
+                                    entry
+                                } else {
+                                    build_run_entry(
+                                        &child_loc,
+                                        &val_name,
+                                        &val_name,
+                                        trimmed,
+                                        spec.hive.short_name(),
+                                        spec.kind,
+                                        true,
+                                        false,
+                                        false,
+                                        ctx,
+                                    )
+                                };
                                 out.entries.push(entry);
                             }
                         }
@@ -389,5 +449,61 @@ mod tests {
             .find(|e| e.name == "DisabledTool")
             .unwrap();
         assert!(!disabled.enabled);
+    }
+
+    #[test]
+    fn parses_runonceex_dll_export_and_double_pipe_commands() {
+        let mut reg = InMemoryRegistry::new();
+        reg.set_value(
+            RegHive::Hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx\0001",
+            "DllPersist",
+            RegValue::String(r"C:\Users\Public\evil.dll|DllRegisterServer".to_string()),
+        );
+        reg.set_value(
+            RegHive::Hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx\0001",
+            "CmdPersist",
+            RegValue::String(r"||cmd.exe /c C:\Users\Public\stage.bat".to_string()),
+        );
+
+        let mut env = EnvMap::default();
+        env.insert("SystemRoot", r"C:\Windows");
+        let cfg = CollectorConfig::default();
+        let ctx = CollectorContext {
+            registry: &reg,
+            env: &env,
+            config: &cfg,
+        };
+
+        let out = RunKeysCollector.collect(&ctx);
+        assert_eq!(out.entries.len(), 2);
+
+        let dll_entry = out
+            .entries
+            .iter()
+            .find(|e| e.name == "DllPersist")
+            .expect("RunOnceEx DLL entry");
+        assert_eq!(
+            dll_entry.target_path.as_deref(),
+            Some(r"C:\Users\Public\evil.dll")
+        );
+        assert_eq!(
+            dll_entry
+                .metadata
+                .get("runonceex_dll_export")
+                .map(String::as_str),
+            Some("DllRegisterServer")
+        );
+
+        let cmd_entry = out
+            .entries
+            .iter()
+            .find(|e| e.name == "CmdPersist")
+            .expect("RunOnceEx ||cmd entry");
+        assert_eq!(
+            cmd_entry.target_path.as_deref(),
+            Some(r"C:\Users\Public\stage.bat")
+        );
     }
 }

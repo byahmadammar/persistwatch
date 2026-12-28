@@ -181,6 +181,7 @@ fn collect_winlogon_key(
                         is_standard_winlogon_item(
                             val_name,
                             &parsed.executable,
+                            entry.arguments.as_deref(),
                             ctx.env.system_root(),
                         )
                     };
@@ -224,6 +225,17 @@ fn collect_winlogon_key(
                 }
                 return;
             }
+            RegReadResult::OfflineUnavailable => {
+                if !*unsupported_warned {
+                    *unsupported_warned = true;
+                    out.warnings.push(CollectorWarning {
+                        category: Category::Winlogon,
+                        location: loc.clone(),
+                        message: "Live host Windows Registry hives were intentionally skipped in --offline-root mode".to_string(),
+                    });
+                }
+                return;
+            }
             RegReadResult::Error(msg) => {
                 out.warnings.push(CollectorWarning {
                     category: Category::Winlogon,
@@ -235,27 +247,68 @@ fn collect_winlogon_key(
     }
 }
 
-fn is_standard_winlogon_item(value_name: &str, resolved_exe: &str, system_root: &str) -> bool {
+fn is_standard_winlogon_item(
+    value_name: &str,
+    resolved_exe: &str,
+    arguments: Option<&str>,
+    system_root: &str,
+) -> bool {
     let norm_root = system_root
         .trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
         .to_ascii_lowercase();
-    let lower_exe = resolved_exe.to_ascii_lowercase();
+    let lower_exe = resolved_exe.replace('/', "\\").to_ascii_lowercase();
     let basename = file_name_lower(resolved_exe);
+    let trimmed_args = arguments.map(str::trim).filter(|s| !s.is_empty());
 
     match value_name {
         "Shell" => {
-            basename == "explorer.exe"
-                && (lower_exe == format!(r"{norm_root}\explorer.exe")
-                    || lower_exe == "explorer.exe")
+            trimmed_args.is_none()
+                && basename == "explorer.exe"
+                && lower_exe == format!(r"{norm_root}\explorer.exe")
         }
         "Userinit" => {
-            basename == "userinit.exe" && lower_exe == format!(r"{norm_root}\system32\userinit.exe")
+            trimmed_args.is_none()
+                && basename == "userinit.exe"
+                && lower_exe == format!(r"{norm_root}\system32\userinit.exe")
         }
-        "VmApplet" => basename == "rundll32.exe" || basename == "control.exe",
-        "UIHost" => basename == "logonui.exe",
-        "System" => basename == "lsass.exe",
+        "UIHost" => {
+            trimmed_args.is_none()
+                && basename == "logonui.exe"
+                && lower_exe == format!(r"{norm_root}\system32\logonui.exe")
+        }
+        "System" => {
+            trimmed_args.is_none()
+                && basename == "lsass.exe"
+                && lower_exe == format!(r"{norm_root}\system32\lsass.exe")
+        }
+        "VmApplet" => is_standard_vm_applet(&lower_exe, trimmed_args, &norm_root),
         _ => false,
     }
+}
+
+fn is_standard_vm_applet(lower_exe: &str, arguments: Option<&str>, norm_root: &str) -> bool {
+    let Some(raw_args) = arguments else {
+        return false;
+    };
+    let norm_args: String = raw_args
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+
+    if lower_exe == format!(r"{norm_root}\system32\rundll32.exe") {
+        let stripped = norm_args.replace('"', "");
+        let sys32_shell32 = format!(r"{norm_root}\system32\shell32.dll");
+        return stripped == "shell32,control_rundll sysdm.cpl"
+            || stripped == "shell32.dll,control_rundll sysdm.cpl"
+            || stripped == format!("{sys32_shell32},control_rundll sysdm.cpl");
+    }
+    if lower_exe == format!(r"{norm_root}\system32\control.exe") {
+        let stripped = norm_args.replace('"', "");
+        return stripped == "sysdm.cpl";
+    }
+    false
 }
 
 #[cfg(test)]
@@ -338,5 +391,77 @@ mod tests {
                 .map(String::as_str),
             Some("true")
         );
+    }
+
+    #[test]
+    fn flags_non_system32_winlogon_helpers_and_injected_arguments() {
+        let mut reg = InMemoryRegistry::new();
+        reg.set_value(
+            RegHive::Hklm,
+            WINLOGON_SUBKEY,
+            "Shell",
+            RegValue::String(r"explorer.exe C:\Temp\evil.exe".to_string()),
+        );
+        reg.set_value(
+            RegHive::Hklm,
+            WINLOGON_SUBKEY,
+            "Userinit",
+            RegValue::String(r"C:\Windows\System32\userinit.exe /extra".to_string()),
+        );
+        reg.set_value(
+            RegHive::Hklm,
+            WINLOGON_SUBKEY,
+            "UIHost",
+            RegValue::String(r"C:\Users\Public\logonui.exe".to_string()),
+        );
+        reg.set_value(
+            RegHive::Hklm,
+            WINLOGON_SUBKEY,
+            "System",
+            RegValue::String(r"C:\Users\Public\lsass.exe".to_string()),
+        );
+        reg.set_value(
+            RegHive::Hklm,
+            WINLOGON_SUBKEY,
+            "VmApplet",
+            RegValue::String(r"rundll32.exe C:\Users\Public\evil.dll,Run".to_string()),
+        );
+
+        let mut env = EnvMap::default();
+        env.insert("SystemRoot", r"C:\Windows");
+        let cfg = CollectorConfig::default();
+        let ctx = CollectorContext {
+            registry: &reg,
+            env: &env,
+            config: &cfg,
+        };
+
+        let out = WinlogonCollector.collect(&ctx);
+        assert_eq!(out.entries.len(), 5);
+        for entry in &out.entries {
+            assert_eq!(
+                entry
+                    .metadata
+                    .get("winlogon_non_default")
+                    .map(String::as_str),
+                Some("true"),
+                "expected winlogon_non_default on {}",
+                entry.name
+            );
+        }
+
+        // Default VmApplet must NOT be flagged non-default.
+        assert!(is_standard_winlogon_item(
+            "VmApplet",
+            r"C:\Windows\System32\rundll32.exe",
+            Some(r#"shell32,Control_RunDLL "sysdm.cpl""#),
+            r"C:\Windows",
+        ));
+        assert!(is_standard_winlogon_item(
+            "UIHost",
+            r"C:\Windows\System32\logonui.exe",
+            None,
+            r"C:\Windows",
+        ));
     }
 }

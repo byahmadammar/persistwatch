@@ -66,7 +66,7 @@ PersistWatch v1 enforces a strict non-mutating posture by architecture:
 
 ### Privacy & Report Handling
 
-- **100% Local & Offline:** PersistWatch makes zero outbound network calls and collects zero telemetry. Authenticode checks use `WTD_CACHE_ONLY_URL_RETRIEVAL` and `WTD_REVOKE_NONE` so no CRL/OCSP requests are emitted.
+- **100% Local & Offline:** PersistWatch makes zero outbound network calls and collects zero telemetry. Authenticode checks use `WTD_CACHE_ONLY_URL_RETRIEVAL` and `WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT` so whole-chain revocation checks run strictly against the local OS cache with zero outbound CRL/OCSP traffic.
 - **Offline-Root Identity Isolation:** When auditing an extracted image via `--offline-root <DIR>`, PersistWatch stamps neutral `offline-image` / `offline` metadata instead of the analyst's own workstation hostname or username.
 - **Redacted Exports (`--redact`):** Unredacted snapshots and reports contain hostnames, OS usernames, `C:\Users\<user>\...` paths, task principals/authors, browser profile identifiers, and full persistence command lines. Pass `--redact` on `scan`, `snapshot`, `diff`, or `report` to scrub host/user identities, user profile segments, Firefox profile salts, and inline URL/CLI credentials before sharing reports externally.
 
@@ -80,7 +80,7 @@ PersistWatch v1 enforces a strict non-mutating posture by architecture:
 | **Startup Folders** (`startup`) | `%APPDATA%\...\Startup`, `%ProgramData%\...\Startup` (`.lnk`, `.url`, scripts, executables) | `T1547.001` | Pure-Rust `.lnk` target resolution, unsigned recent scripts (`.vbs`, `.bat`, `.ps1`) |
 | **Scheduled Tasks** (`tasks`) | `%SystemRoot%\System32\Tasks\**` (UTF-16LE/BE & UTF-8 XML) | `T1053.005` | `<Hidden>true</Hidden>`, SYSTEM/`HighestAvailable` + untrusted binary, encoded PowerShell, non-MS `<ComHandler>` |
 | **Auto-Start Services** (`services`) | `HKLM\SYSTEM\CurrentControlSet\Services\*` (`Start` 0/1/2, `DelayedAutostart`, `Parameters\ServiceDll`, `FailureCommand`) | `T1543.003` | Non-Microsoft `ServiceDll` under `svchost.exe`, recovery `FailureCommand`, unsigned/untrusted binaries |
-| **Winlogon** (`winlogon`) | `HKLM`/`WOW6432Node`/`HKCU` `Winlogon` (`Shell`, `Userinit`, `VmApplet`, `Taskman`, `AppSetup`, `GinaDLL`, `UIHost`, `System`, `MPNotify`) & `Winlogon\Notify\*` | `T1547.004` | Chained extra binaries in `Userinit`/`Shell`, any `HKCU` Winlogon override, non-default DLLs |
+| **Winlogon** (`winlogon`) | `HKLM`/`WOW6432Node`/`HKCU` `Winlogon` (`Shell`, `Userinit`, `Notify\*`, `GinaDLL`, `UIHost`, `System`, `MPNotify`) & `Winlogon\Notify\*` | `T1547.004` | Chained extra binaries in `Userinit`/`Shell`, any `HKCU` Winlogon override, non-default DLLs |
 | **IFEO** (`ifeo`) | `HKLM`/`WOW6432Node` `Image File Execution Options\*` & `SilentProcessExit\*` | `T1546.012` | `Debugger` hijack (Critical on `sethc.exe`/`utilman.exe`/etc.), `GlobalFlag` `0x200` + `MonitorProcess`, `VerifierDlls` |
 | **Browser Extensions** (`extensions`) | Chrome, Edge, Brave, Opera, Vivaldi profiles (`manifest.json`), Firefox (`extensions.json`), Registry external & `ExtensionInstallForcelist` | `T1176` | Non-official `update_url`, unsigned Firefox add-ons, sideloaded/policy-forced extensions, `nativeMessaging`/`debugger`/`proxy` + `<all_urls>`/`cookies` |
 
@@ -129,10 +129,11 @@ persistwatch snapshot baseline.json
 
 # 4. Compare a live scan against a saved baseline (highlighting new & changed entries)
 persistwatch scan --baseline baseline.json --html drift_audit.html
+persistwatch scan --baseline baseline.json --only-changes
 
 # 5. Diff two saved snapshots (or omit the second argument to diff against a live scan)
 persistwatch diff baseline.json current.json --html diff_report.html --json diff_report.json
-persistwatch diff baseline.json --only-changes
+persistwatch diff baseline.json
 
 # 6. Launch the interactive ratatui TUI (live scan, or with baseline diff overlay)
 persistwatch tui

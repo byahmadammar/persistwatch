@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use crate::collectors::{run_collectors, CollectorConfig, CollectorContext};
 use crate::model::{Category, ScanSnapshot};
 use crate::path_util::EnvMap;
-use crate::registry::{system_registry, RegistryReader};
+use crate::registry::{system_registry, OfflineRegistryUnavailable, RegistryReader};
 use crate::risk::evaluate_all;
 use crate::verify::{DefaultFileVerifier, FileVerifier};
 
@@ -96,13 +96,25 @@ pub fn run_scan_with_providers(
 }
 
 /// Executes a live (or offline-root) read-only persistence scan using native OS providers.
+///
+/// When `config.offline_root` is set, live host registry access (`WindowsRegistry`) is
+/// never instantiated; instead [`OfflineRegistryUnavailable`] is bound so the analyst's
+/// workstation hives are never contaminated into an offline image audit.
 pub fn run_live_scan(config: &CollectorConfig) -> ScanSnapshot {
-    let registry = system_registry();
     let verifier = DefaultFileVerifier::new();
-    let (env, host) = match &config.offline_root {
-        Some(root) => (EnvMap::for_root(root), HostIdentity::offline()),
-        None => (EnvMap::from_system(), HostIdentity::detect("live")),
-    };
+    let (registry, env, host): (Box<dyn RegistryReader>, EnvMap, HostIdentity) =
+        match &config.offline_root {
+            Some(root) => (
+                Box::new(OfflineRegistryUnavailable),
+                EnvMap::for_root(root),
+                HostIdentity::offline(),
+            ),
+            None => (
+                system_registry(),
+                EnvMap::from_system(),
+                HostIdentity::detect("live"),
+            ),
+        };
 
     run_scan_with_providers(
         registry.as_ref(),

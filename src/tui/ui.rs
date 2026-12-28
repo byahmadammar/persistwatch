@@ -629,11 +629,12 @@ fn render_warnings_modal(frame: &mut Frame, app: &TuiApp, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(format!(
-                    " Collector Warnings ({}) — Esc to close ",
+                    " Collector Warnings ({}) — ↑↓/PgUp/PgDn scroll, Esc to close ",
                     app.snapshot.warnings.len()
                 ))
                 .border_style(Style::default().fg(Color::Yellow)),
         )
+        .scroll((app.warnings_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(p, popup);
 }

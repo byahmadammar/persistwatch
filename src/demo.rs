@@ -36,7 +36,7 @@ fn mk_ev(
     issuer: Option<&str>,
 ) -> FileEvidence {
     let ts = now - Duration::days(age_days);
-    let is_ms = publisher.is_some_and(SignatureInfo::publisher_is_microsoft);
+    let is_ms = status.is_trusted() && publisher.is_some_and(SignatureInfo::publisher_is_microsoft);
     FileEvidence {
         path: path.to_string(),
         exists: status != SignatureStatus::MissingFile,

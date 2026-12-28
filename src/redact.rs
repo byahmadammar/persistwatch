@@ -98,7 +98,7 @@ fn redact_entry(entry: &mut PersistenceEntry) {
         let lower_key = key.to_ascii_lowercase();
         if matches!(
             lower_key.as_str(),
-            "author" | "user_id" | "account" | "profile" | "profile_dir"
+            "author" | "user_id" | "principal_user" | "account" | "profile" | "profile_dir"
         ) {
             *val = redact_principal(&redact_text(val));
         } else {
@@ -133,6 +133,9 @@ fn redact_principal(value: &str) -> String {
             | "NT AUTHORITY\\NETWORKSERVICE"
             | "LOCALSERVICE"
             | "NETWORKSERVICE"
+            | "S-1-5-18"
+            | "S-1-5-19"
+            | "S-1-5-20"
             | "DEFAULT"
             | "PUBLIC"
             | "ALL USERS"
@@ -165,13 +168,13 @@ fn redact_user_profile_paths(input: &str) -> String {
     let mut i = 0usize;
 
     while i < bytes.len() {
-        // Match `<Drive>:\Users\<name>` or `<Drive>:/Users/<name>`
+        // Match `<Drive>:\Users\<name>` or `<Drive>:/Users/<name>` strictly on bytes
+        // so multi-byte UTF-8 paths like `C:\مجلد\app.exe` never panic on char boundaries.
         if i + 9 <= bytes.len()
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
-            && input[i + 3..].len() >= 6
-            && input[i + 3..i + 8].eq_ignore_ascii_case("users")
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
             && (bytes[i + 8] == b'\\' || bytes[i + 8] == b'/')
         {
             let prefix_end = i + 9;
@@ -470,5 +473,70 @@ mod tests {
             r"NT AUTHORITY\SYSTEM"
         );
         assert_eq!(redact_principal(r"CORP\Alice"), r"CORP\<REDACTED>");
+        assert_eq!(redact_principal("S-1-5-18"), "S-1-5-18");
+        assert_eq!(redact_principal("S-1-5-19"), "S-1-5-19");
+        assert_eq!(redact_principal("S-1-5-20"), "S-1-5-20");
+    }
+
+    #[test]
+    fn redacts_principal_user_metadata_and_handles_non_ascii_paths_without_panicking() {
+        use crate::model::Category;
+        use chrono::Utc;
+
+        // Multi-byte UTF-8 spanning byte index 8 inside `<Drive>:\...` must not panic.
+        assert_eq!(redact_text(r"C:\مجلد\app.exe"), r"C:\مجلد\app.exe");
+        assert_eq!(
+            redact_text(r"C:\Users\أحمد\AppData\Local\run.exe"),
+            r"C:\Users\<REDACTED>\AppData\Local\run.exe"
+        );
+
+        let mut domain_task =
+            PersistenceEntry::new(Category::ScheduledTasks, r"\Custom", "DomainTask");
+        domain_task
+            .metadata
+            .insert("principal_user".to_string(), r"CORP\jdoe".to_string());
+
+        let mut sid_task = PersistenceEntry::new(Category::ScheduledTasks, r"\Custom", "SidTask");
+        sid_task.metadata.insert(
+            "principal_user".to_string(),
+            "S-1-5-21-3623811015-3361044348-30300820-1013".to_string(),
+        );
+
+        let mut local_task =
+            PersistenceEntry::new(Category::ScheduledTasks, r"\Custom", "LocalTask");
+        local_task
+            .metadata
+            .insert("principal_user".to_string(), "alice".to_string());
+
+        let mut sys_task =
+            PersistenceEntry::new(Category::ScheduledTasks, r"\Microsoft", "SysTask");
+        sys_task
+            .metadata
+            .insert("principal_user".to_string(), "S-1-5-18".to_string());
+
+        let snap = ScanSnapshot::new(
+            Utc::now(),
+            "HOST-1",
+            "windows",
+            "jdoe",
+            "live",
+            vec![Category::ScheduledTasks],
+            vec![domain_task, sid_task, local_task, sys_task],
+            vec![],
+        );
+
+        let redacted = redact_snapshot(&snap);
+        let by_name = |name: &str| {
+            redacted
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .and_then(|e| e.metadata.get("principal_user"))
+                .map(String::as_str)
+        };
+        assert_eq!(by_name("DomainTask"), Some(r"CORP\<REDACTED>"));
+        assert_eq!(by_name("SidTask"), Some("S-1-5-21-<REDACTED>"));
+        assert_eq!(by_name("LocalTask"), Some("<REDACTED>"));
+        assert_eq!(by_name("SysTask"), Some("S-1-5-18"));
     }
 }
