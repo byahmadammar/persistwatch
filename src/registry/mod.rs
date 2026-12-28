@@ -90,6 +90,9 @@ pub enum RegReadResult<T> {
     NotFound,
     AccessDenied,
     UnsupportedPlatform,
+    /// Registry access is intentionally disabled during `--offline-root` scans so
+    /// the analyst's live host registry hives are never mixed into an offline image audit.
+    OfflineUnavailable,
     Error(String),
 }
 
@@ -166,6 +169,41 @@ impl RegistryReader for UnsupportedRegistry {
         _view: RegView,
     ) -> RegReadResult<RegValue> {
         RegReadResult::UnsupportedPlatform
+    }
+}
+
+/// Read-only stub registry bound in `--offline-root` mode so live host hives
+/// (`HKLM`/`HKCU`) are never queried or merged into offline filesystem image audits.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OfflineRegistryUnavailable;
+
+impl RegistryReader for OfflineRegistryUnavailable {
+    fn enum_values(
+        &self,
+        _hive: RegHive,
+        _subkey: &str,
+        _view: RegView,
+    ) -> RegReadResult<Vec<(String, RegValue)>> {
+        RegReadResult::OfflineUnavailable
+    }
+
+    fn enum_subkeys(
+        &self,
+        _hive: RegHive,
+        _subkey: &str,
+        _view: RegView,
+    ) -> RegReadResult<Vec<String>> {
+        RegReadResult::OfflineUnavailable
+    }
+
+    fn get_value(
+        &self,
+        _hive: RegHive,
+        _subkey: &str,
+        _name: &str,
+        _view: RegView,
+    ) -> RegReadResult<RegValue> {
+        RegReadResult::OfflineUnavailable
     }
 }
 

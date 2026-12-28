@@ -277,7 +277,7 @@ impl SignatureStatus {
         matches!(self, Self::Valid | Self::CatalogSigned)
     }
 
-    /// Returns `true` if the status represents an unsigned, invalid, or untrusted state.
+    /// Returns `true` if the status represents an unsigned, invalid, untrusted, or errored state.
     pub const fn is_concerning(self) -> bool {
         matches!(
             self,
@@ -287,6 +287,7 @@ impl SignatureStatus {
                 | Self::Expired
                 | Self::Revoked
                 | Self::MissingFile
+                | Self::Error
         )
     }
 }
@@ -326,12 +327,23 @@ impl SignatureInfo {
         }
     }
 
-    /// Helper to detect whether a publisher string represents Microsoft.
+    /// Helper to detect whether a certificate subject CN matches an exact first-party
+    /// Microsoft code-signing publisher identity.
+    ///
+    /// Note: callers MUST combine this with `status.is_trusted()` and verified Microsoft
+    /// Root CA chain validation rather than trusting the subject name alone.
     pub fn publisher_is_microsoft(publisher: &str) -> bool {
-        let lower = publisher.to_ascii_lowercase();
-        lower.contains("microsoft corporation")
-            || lower.contains("microsoft windows")
-            || lower == "microsoft"
+        let norm = publisher.trim().to_ascii_lowercase();
+        matches!(
+            norm.as_str(),
+            "microsoft corporation"
+                | "microsoft windows"
+                | "microsoft windows publisher"
+                | "microsoft windows hardware compatibility publisher"
+                | "microsoft windows component publisher"
+                | "microsoft windows early launch anti-malware publisher"
+                | "microsoft"
+        )
     }
 }
 
@@ -601,5 +613,11 @@ mod tests {
         ));
         assert!(SignatureInfo::publisher_is_microsoft("Microsoft Windows"));
         assert!(!SignatureInfo::publisher_is_microsoft("Contoso Ltd."));
+        assert!(!SignatureInfo::publisher_is_microsoft(
+            "Fake Microsoft Corporation Evil Ltd"
+        ));
+        assert!(!SignatureInfo::publisher_is_microsoft(
+            "Microsoft Windows Imposter"
+        ));
     }
 }

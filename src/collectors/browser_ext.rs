@@ -3,7 +3,9 @@
 //! - Registry external / policy force-installed Chromium extensions
 //! - Mozilla Firefox profiles (`extensions.json`)
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -11,6 +13,9 @@ use serde_json::Value;
 use crate::collectors::{Collector, CollectorContext, CollectorOutput};
 use crate::model::{Category, CollectorWarning, PersistenceEntry};
 use crate::registry::{format_reg_path, RegHive, RegReadResult, RegView};
+
+/// Maximum JSON file size read for browser `Preferences` / `manifest.json` (16 MiB).
+const MAX_BROWSER_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// Known Chromium-family browser User Data paths relative to `%LOCALAPPDATA%`.
 const CHROMIUM_BROWSERS: &[(&str, &[&str])] = &[
@@ -78,6 +83,42 @@ const REG_FORCELIST_KEYS: &[(RegHive, &str, &str)] = &[
     ),
 ];
 
+/// Registry policy keys for JSON-based `ExtensionSettings` force/normal installs.
+const REG_EXTENSION_SETTINGS_KEYS: &[(RegHive, &str, &str)] = &[
+    (
+        RegHive::Hklm,
+        r"SOFTWARE\Policies\Google\Chrome",
+        "Google Chrome",
+    ),
+    (
+        RegHive::Hkcu,
+        r"SOFTWARE\Policies\Google\Chrome",
+        "Google Chrome",
+    ),
+    (
+        RegHive::Hklm,
+        r"SOFTWARE\Policies\Microsoft\Edge",
+        "Microsoft Edge",
+    ),
+    (
+        RegHive::Hkcu,
+        r"SOFTWARE\Policies\Microsoft\Edge",
+        "Microsoft Edge",
+    ),
+];
+
+/// Registry policy keys for Mozilla Firefox enterprise extension installs.
+const REG_FIREFOX_POLICY_KEYS: &[(RegHive, &str)] = &[
+    (
+        RegHive::Hklm,
+        r"SOFTWARE\Policies\Mozilla\Firefox\Extensions\Install",
+    ),
+    (
+        RegHive::Hkcu,
+        r"SOFTWARE\Policies\Mozilla\Firefox\Extensions\Install",
+    ),
+];
+
 /// Read-only collector for browser extensions.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BrowserExtensionsCollector;
@@ -99,19 +140,19 @@ impl Collector for BrowserExtensionsCollector {
                     user_data.push(part);
                 }
                 if user_data.is_dir() {
-                    collect_chromium_user_data(browser_name, &user_data, &mut out);
+                    collect_chromium_user_data(browser_name, &user_data, ctx, &mut out);
                 }
             }
         }
 
-        // 2. Opera under %APPDATA%\Opera Software\Opera Stable\Extensions
+        // 2. Opera under %APPDATA%\Opera Software\Opera Stable
         if let Some(app_data) = ctx.env.get("APPDATA") {
-            let opera_ext = PathBuf::from(app_data)
+            let opera_profile = PathBuf::from(app_data)
                 .join("Opera Software")
-                .join("Opera Stable")
-                .join("Extensions");
-            if opera_ext.is_dir() {
-                collect_chromium_extensions_dir("Opera", "Opera Stable", &opera_ext, &mut out);
+                .join("Opera Stable");
+            let opera_ext = opera_profile.join("Extensions");
+            if opera_ext.is_dir() || opera_profile.join("Preferences").is_file() {
+                collect_chromium_profile("Opera", "Opera Stable", &opera_profile, ctx, &mut out);
             }
 
             // 3. Mozilla Firefox under %APPDATA%\Mozilla\Firefox\Profiles
@@ -124,14 +165,87 @@ impl Collector for BrowserExtensionsCollector {
             }
         }
 
-        // 4. Registry external & force-installed Chromium extensions
+        // 4. Registry external & force-installed browser extensions
         collect_registry_extensions(ctx, &mut out);
 
         out
     }
 }
 
-fn collect_chromium_user_data(browser: &str, user_data: &Path, out: &mut CollectorOutput) {
+fn read_json_bounded(path: &Path) -> std::io::Result<String> {
+    let file = fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((MAX_BROWSER_JSON_BYTES as u64) + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_BROWSER_JSON_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("JSON file exceeds {MAX_BROWSER_JSON_BYTES}-byte safety limit"),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[derive(Debug, Clone)]
+struct ChromiumPrefState {
+    enabled: bool,
+    unpacked_path: Option<String>,
+}
+
+/// Reads Chromium `Preferences` / `Secure Preferences` `extensions.settings` to detect
+/// disabled extensions and developer-mode unpacked extensions (`location == 4`).
+fn read_chromium_preferences(profile_dir: &Path) -> BTreeMap<String, ChromiumPrefState> {
+    let mut states = BTreeMap::new();
+    for filename in ["Preferences", "Secure Preferences"] {
+        let pref_path = profile_dir.join(filename);
+        if !pref_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = read_json_bounded(&pref_path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+            continue;
+        };
+        let Some(settings) = parsed
+            .get("extensions")
+            .and_then(|e| e.get("settings"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (ext_id, obj) in settings {
+            let state_num = obj.get("state").and_then(Value::as_i64);
+            let enabled = state_num.is_none_or(|s| s != 0);
+            let location = obj.get("location").and_then(Value::as_i64);
+            // Chromium ExtensionLocation::UNPACKED == 4 (also 8 = COMMAND_LINE)
+            let unpacked_path = if matches!(location, Some(4 | 8)) {
+                obj.get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            } else {
+                None
+            };
+            states.insert(
+                ext_id.to_ascii_lowercase(),
+                ChromiumPrefState {
+                    enabled,
+                    unpacked_path,
+                },
+            );
+        }
+    }
+    states
+}
+
+fn collect_chromium_user_data(
+    browser: &str,
+    user_data: &Path,
+    ctx: &CollectorContext<'_>,
+    out: &mut CollectorOutput,
+) {
     let entries = match fs::read_dir(user_data) {
         Ok(rd) => rd,
         Err(err) => {
@@ -157,17 +271,91 @@ fn collect_chromium_user_data(browser: &str, user_data: &Path, out: &mut Collect
             continue;
         }
 
-        let ext_dir = profile_dir.join("Extensions");
-        if ext_dir.is_dir() {
-            collect_chromium_extensions_dir(browser, &profile_name, &ext_dir, out);
+        collect_chromium_profile(browser, &profile_name, &profile_dir, ctx, out);
+    }
+}
+
+fn collect_chromium_profile(
+    browser: &str,
+    profile: &str,
+    profile_dir: &Path,
+    ctx: &CollectorContext<'_>,
+    out: &mut CollectorOutput,
+) {
+    let pref_states = read_chromium_preferences(profile_dir);
+    let mut seen_ids = HashSet::new();
+
+    let ext_dir = profile_dir.join("Extensions");
+    if ext_dir.is_dir() {
+        collect_chromium_extensions_dir(
+            browser,
+            profile,
+            &ext_dir,
+            &pref_states,
+            ctx.config.include_disabled,
+            &mut seen_ids,
+            out,
+        );
+    }
+
+    // Collect developer-mode unpacked extensions recorded in Preferences/Secure Preferences
+    // whose files live outside the standard `Extensions/` directory.
+    for (ext_id_lower, state) in &pref_states {
+        if seen_ids.contains(ext_id_lower) {
+            continue;
+        }
+        let Some(ref unpacked_raw) = state.unpacked_path else {
+            continue;
+        };
+        if !state.enabled && !ctx.config.include_disabled {
+            continue;
+        }
+        let unpacked_dir = ctx.resolve_fs_path(unpacked_raw);
+        let manifest_path = unpacked_dir.join("manifest.json");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        if let Some(mut entry) = build_chromium_manifest_entry(
+            browser,
+            profile,
+            ext_id_lower,
+            &unpacked_dir,
+            &manifest_path,
+            state.enabled,
+            out,
+        ) {
+            entry
+                .metadata
+                .insert("sideloaded_or_unpacked".to_string(), "true".to_string());
+            entry
+                .metadata
+                .insert("unpacked_extension".to_string(), "true".to_string());
+            out.entries.push(entry);
         }
     }
+}
+
+/// Parses a Chromium extension version folder name (e.g., `1.10.2_0`) into a numeric
+/// tuple so `"1.10_0"` compares greater than `"1.9_0"` instead of sorting lexicographically.
+fn parse_version_sort_key(path: &Path) -> (Vec<u64>, String) {
+    let raw = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let parts: Vec<u64> = raw
+        .split(['.', '_', '-'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().unwrap_or(0))
+        .collect();
+    (parts, raw)
 }
 
 fn collect_chromium_extensions_dir(
     browser: &str,
     profile: &str,
     ext_root: &Path,
+    pref_states: &BTreeMap<String, ChromiumPrefState>,
+    include_disabled: bool,
+    seen_ids: &mut HashSet<String>,
     out: &mut CollectorOutput,
 ) {
     let ext_ids = match fs::read_dir(ext_root) {
@@ -193,7 +381,16 @@ fn collect_chromium_extensions_dir(
             continue;
         }
 
-        // Pick the lexicographically latest version directory containing manifest.json.
+        let ext_id_lower = ext_id.to_ascii_lowercase();
+        seen_ids.insert(ext_id_lower.clone());
+        let enabled = pref_states
+            .get(&ext_id_lower)
+            .is_none_or(|state| state.enabled);
+        if !enabled && !include_disabled {
+            continue;
+        }
+
+        // Pick the numerically latest version directory containing manifest.json.
         let version_rd = match fs::read_dir(&id_path) {
             Ok(rd) => rd,
             Err(err) => {
@@ -210,109 +407,133 @@ fn collect_chromium_extensions_dir(
             .map(|e| e.path())
             .filter(|p| p.is_dir() && p.join("manifest.json").is_file())
             .collect();
-        versions.sort();
+        versions.sort_by_key(|p| parse_version_sort_key(p));
 
         let Some(latest_ver_dir) = versions.pop() else {
             continue;
         };
         let manifest_path = latest_ver_dir.join("manifest.json");
-        let raw_json = match fs::read_to_string(&manifest_path) {
-            Ok(s) => s,
-            Err(err) => {
-                out.warnings.push(CollectorWarning {
-                    category: Category::BrowserExtensions,
-                    location: manifest_path.display().to_string(),
-                    message: format!("Unable to read extension manifest: {err}"),
-                });
-                continue;
-            }
-        };
-
-        let cleaned = raw_json.trim_start_matches('\u{feff}');
-        let manifest: Value = match serde_json::from_str(cleaned) {
-            Ok(v) => v,
-            Err(err) => {
-                out.warnings.push(CollectorWarning {
-                    category: Category::BrowserExtensions,
-                    location: manifest_path.display().to_string(),
-                    message: format!("Invalid extension manifest.json: {err}"),
-                });
-                continue;
-            }
-        };
-
-        let default_locale = manifest.get("default_locale").and_then(Value::as_str);
-        let raw_name = manifest
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(&ext_id);
-        let resolved_name = resolve_chromium_i18n(raw_name, &latest_ver_dir, default_locale);
-        let version = manifest
-            .get("version")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-
-        let mut perms = collect_string_array(manifest.get("permissions"));
-        perms.extend(collect_string_array(manifest.get("host_permissions")));
-        perms.sort();
-        perms.dedup();
-
-        let update_url = manifest
-            .get("update_url")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-
-        let bg_entry = extract_chromium_background(&manifest);
-        let location = format!("{browser} ({profile})");
-        let display_name = format!("{resolved_name} [{ext_id}]");
-
-        let mut entry =
-            PersistenceEntry::new(Category::BrowserExtensions, &location, &display_name);
-        entry.command = Some(manifest_path.display().to_string());
-        entry.target_path = Some(manifest_path.display().to_string());
-        entry
-            .metadata
-            .insert("browser".to_string(), browser.to_string());
-        entry
-            .metadata
-            .insert("profile".to_string(), profile.to_string());
-        entry.metadata.insert("extension_id".to_string(), ext_id);
-        entry
-            .metadata
-            .insert("extension_name".to_string(), resolved_name);
-        entry
-            .metadata
-            .insert("extension_version".to_string(), version.to_string());
-        if let Some(mv) = manifest.get("manifest_version").and_then(Value::as_u64) {
-            entry
-                .metadata
-                .insert("manifest_version".to_string(), mv.to_string());
+        if let Some(entry) = build_chromium_manifest_entry(
+            browser,
+            profile,
+            &ext_id,
+            &latest_ver_dir,
+            &manifest_path,
+            enabled,
+            out,
+        ) {
+            out.entries.push(entry);
         }
-        if !perms.is_empty() {
-            entry
-                .metadata
-                .insert("permissions".to_string(), perms.join(", "));
-        }
-        if let Some(url) = update_url {
-            let is_official = is_official_store_url(&url);
-            entry.metadata.insert("update_url".to_string(), url);
-            if !is_official {
-                entry
-                    .metadata
-                    .insert("non_store_update_url".to_string(), "true".to_string());
-            }
-        } else {
-            // Missing update_url often indicates an unpacked/sideloaded extension.
-            entry
-                .metadata
-                .insert("sideloaded_or_unpacked".to_string(), "true".to_string());
-        }
-        if let Some(bg) = bg_entry {
-            entry.metadata.insert("background".to_string(), bg);
-        }
-
-        out.entries.push(entry);
     }
+}
+
+fn build_chromium_manifest_entry(
+    browser: &str,
+    profile: &str,
+    ext_id: &str,
+    version_dir: &Path,
+    manifest_path: &Path,
+    enabled: bool,
+    out: &mut CollectorOutput,
+) -> Option<PersistenceEntry> {
+    let raw_json = match read_json_bounded(manifest_path) {
+        Ok(s) => s,
+        Err(err) => {
+            out.warnings.push(CollectorWarning {
+                category: Category::BrowserExtensions,
+                location: manifest_path.display().to_string(),
+                message: format!("Unable to read extension manifest: {err}"),
+            });
+            return None;
+        }
+    };
+
+    let cleaned = raw_json.trim_start_matches('\u{feff}');
+    let manifest: Value = match serde_json::from_str(cleaned) {
+        Ok(v) => v,
+        Err(err) => {
+            out.warnings.push(CollectorWarning {
+                category: Category::BrowserExtensions,
+                location: manifest_path.display().to_string(),
+                message: format!("Invalid extension manifest.json: {err}"),
+            });
+            return None;
+        }
+    };
+
+    let default_locale = manifest.get("default_locale").and_then(Value::as_str);
+    let raw_name = manifest
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(ext_id);
+    let resolved_name = resolve_chromium_i18n(raw_name, version_dir, default_locale);
+    let version = manifest
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+
+    let mut perms = collect_string_array(manifest.get("permissions"));
+    perms.extend(collect_string_array(manifest.get("host_permissions")));
+    perms.sort();
+    perms.dedup();
+
+    let update_url = manifest
+        .get("update_url")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+
+    let bg_entry = extract_chromium_background(&manifest);
+    let location = format!("{browser} ({profile})");
+    let display_name = format!("{resolved_name} [{ext_id}]");
+
+    let mut entry = PersistenceEntry::new(Category::BrowserExtensions, &location, &display_name);
+    entry.enabled = enabled;
+    entry.command = Some(manifest_path.display().to_string());
+    entry.target_path = Some(manifest_path.display().to_string());
+    entry
+        .metadata
+        .insert("browser".to_string(), browser.to_string());
+    entry
+        .metadata
+        .insert("profile".to_string(), profile.to_string());
+    entry
+        .metadata
+        .insert("extension_id".to_string(), ext_id.to_string());
+    entry
+        .metadata
+        .insert("extension_name".to_string(), resolved_name);
+    entry
+        .metadata
+        .insert("extension_version".to_string(), version.to_string());
+    if let Some(mv) = manifest.get("manifest_version").and_then(Value::as_u64) {
+        entry
+            .metadata
+            .insert("manifest_version".to_string(), mv.to_string());
+    }
+    if !perms.is_empty() {
+        entry
+            .metadata
+            .insert("permissions".to_string(), perms.join(", "));
+    }
+    if let Some(url) = update_url {
+        let is_official = is_official_store_url(&url);
+        entry.metadata.insert("update_url".to_string(), url);
+        if !is_official {
+            entry
+                .metadata
+                .insert("non_store_update_url".to_string(), "true".to_string());
+        }
+    } else {
+        // Missing update_url often indicates an unpacked/sideloaded extension.
+        entry
+            .metadata
+            .insert("sideloaded_or_unpacked".to_string(), "true".to_string());
+    }
+    if let Some(bg) = bg_entry {
+        entry.metadata.insert("background".to_string(), bg);
+    }
+
+    Some(entry)
 }
 
 fn collect_firefox_profiles(
@@ -343,7 +564,7 @@ fn collect_firefox_profiles(
             continue;
         }
         let profile_name = prof_entry.file_name().to_string_lossy().into_owned();
-        let raw = match fs::read_to_string(&ext_json) {
+        let raw = match read_json_bounded(&ext_json) {
             Ok(s) => s,
             Err(err) => {
                 out.warnings.push(CollectorWarning {
@@ -466,9 +687,27 @@ fn collect_firefox_profiles(
 
 fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOutput) {
     for &(hive, subkey, browser) in REG_EXTERNAL_EXT_KEYS {
-        let RegReadResult::Ok(ext_ids) = ctx.registry.enum_subkeys(hive, subkey, RegView::View64)
-        else {
-            continue;
+        let base_loc = format_reg_path(hive, subkey);
+        let ext_ids = match ctx.registry.enum_subkeys(hive, subkey, RegView::View64) {
+            RegReadResult::Ok(ids) => ids,
+            RegReadResult::AccessDenied => {
+                out.warnings.push(CollectorWarning {
+                    category: Category::BrowserExtensions,
+                    location: base_loc,
+                    message: "Access denied reading browser external extensions registry key"
+                        .to_string(),
+                });
+                continue;
+            }
+            RegReadResult::OfflineUnavailable => {
+                out.warnings.push(CollectorWarning {
+                    category: Category::BrowserExtensions,
+                    location: base_loc,
+                    message: "Live host Windows Registry browser extension policies were intentionally skipped in --offline-root mode".to_string(),
+                });
+                return;
+            }
+            _ => continue,
         };
         for ext_id in ext_ids {
             let ext_key = format!(r"{subkey}\{ext_id}");
@@ -478,6 +717,15 @@ fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOu
                 .get_value(hive, &ext_key, "path", RegView::View64)
             {
                 RegReadResult::Ok(v) => v.as_str().map(ToOwned::to_owned),
+                RegReadResult::AccessDenied => {
+                    out.warnings.push(CollectorWarning {
+                        category: Category::BrowserExtensions,
+                        location: loc.clone(),
+                        message: "Access denied reading external browser extension registry key"
+                            .to_string(),
+                    });
+                    continue;
+                }
                 _ => None,
             };
             let update_url =
@@ -517,11 +765,21 @@ fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOu
     }
 
     for &(hive, subkey, browser) in REG_FORCELIST_KEYS {
-        let RegReadResult::Ok(values) = ctx.registry.enum_values(hive, subkey, RegView::View64)
-        else {
-            continue;
-        };
         let loc = format_reg_path(hive, subkey);
+        let values = match ctx.registry.enum_values(hive, subkey, RegView::View64) {
+            RegReadResult::Ok(vals) => vals,
+            RegReadResult::AccessDenied => {
+                out.warnings.push(CollectorWarning {
+                    category: Category::BrowserExtensions,
+                    location: loc,
+                    message: "Access denied reading ExtensionInstallForcelist policy key"
+                        .to_string(),
+                });
+                continue;
+            }
+            RegReadResult::OfflineUnavailable => return,
+            _ => continue,
+        };
         for (idx_name, val) in values {
             let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
@@ -556,6 +814,138 @@ fn collect_registry_extensions(ctx: &CollectorContext<'_>, out: &mut CollectorOu
             out.entries.push(entry);
         }
     }
+
+    // Chromium `ExtensionSettings` policy JSON (force_installed / normal_installed entries).
+    for &(hive, subkey, browser) in REG_EXTENSION_SETTINGS_KEYS {
+        let loc = format_reg_path(hive, subkey);
+        let raw_json =
+            match ctx
+                .registry
+                .get_value(hive, subkey, "ExtensionSettings", RegView::View64)
+            {
+                RegReadResult::Ok(val) => val.as_str().map(ToOwned::to_owned),
+                RegReadResult::AccessDenied => {
+                    out.warnings.push(CollectorWarning {
+                        category: Category::BrowserExtensions,
+                        location: loc,
+                        message: "Access denied reading ExtensionSettings policy".to_string(),
+                    });
+                    continue;
+                }
+                RegReadResult::OfflineUnavailable => return,
+                _ => None,
+            };
+        let Some(raw_json) = raw_json else {
+            continue;
+        };
+        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw_json) else {
+            continue;
+        };
+        for (ext_id, cfg) in map {
+            if ext_id == "*" {
+                continue;
+            }
+            let mode = cfg
+                .get("installation_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !matches!(mode, "force_installed" | "normal_installed") {
+                continue;
+            }
+            let update_url = cfg
+                .get("update_url")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let mut entry = PersistenceEntry::new(
+                Category::BrowserExtensions,
+                &loc,
+                format!("{browser} ExtensionSettings [{ext_id}]"),
+            );
+            entry.command = update_url.clone().or_else(|| Some(mode.to_string()));
+            entry
+                .metadata
+                .insert("browser".to_string(), browser.to_string());
+            entry.metadata.insert("extension_id".to_string(), ext_id);
+            entry
+                .metadata
+                .insert("installation_mode".to_string(), mode.to_string());
+            if mode == "force_installed" {
+                entry
+                    .metadata
+                    .insert("policy_force_installed".to_string(), "true".to_string());
+            }
+            if let Some(url) = update_url {
+                if !is_official_store_url(&url) {
+                    entry
+                        .metadata
+                        .insert("non_store_update_url".to_string(), "true".to_string());
+                }
+                entry.metadata.insert("update_url".to_string(), url);
+            }
+            out.entries.push(entry);
+        }
+    }
+
+    // Mozilla Firefox enterprise policy extension installs.
+    for &(hive, subkey) in REG_FIREFOX_POLICY_KEYS {
+        let loc = format_reg_path(hive, subkey);
+        let values = match ctx.registry.enum_values(hive, subkey, RegView::View64) {
+            RegReadResult::Ok(vals) => vals,
+            RegReadResult::AccessDenied => {
+                out.warnings.push(CollectorWarning {
+                    category: Category::BrowserExtensions,
+                    location: loc,
+                    message: "Access denied reading Firefox policy extensions key".to_string(),
+                });
+                continue;
+            }
+            RegReadResult::OfflineUnavailable => return,
+            _ => continue,
+        };
+        for (idx_name, val) in values {
+            let Some(source) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let mut entry = PersistenceEntry::new(
+                Category::BrowserExtensions,
+                &loc,
+                format!("Mozilla Firefox Policy Install #{idx_name}"),
+            );
+            entry.command = Some(source.to_string());
+            if !source.to_ascii_lowercase().starts_with("http") {
+                entry.target_path = Some(source.to_string());
+            } else if !source
+                .to_ascii_lowercase()
+                .starts_with("https://addons.mozilla.org/")
+            {
+                entry
+                    .metadata
+                    .insert("non_store_update_url".to_string(), "true".to_string());
+            }
+            entry
+                .metadata
+                .insert("browser".to_string(), "Mozilla Firefox".to_string());
+            entry
+                .metadata
+                .insert("policy_force_installed".to_string(), "true".to_string());
+            entry
+                .metadata
+                .insert("update_url".to_string(), source.to_string());
+            out.entries.push(entry);
+        }
+    }
+}
+
+/// Validates that a `default_locale` value from untrusted `manifest.json` is a single safe
+/// locale identifier (ASCII alphanumerics, `_`, `-`) and cannot traverse outside `_locales/`.
+fn is_safe_locale_component(locale: &str) -> bool {
+    !locale.is_empty()
+        && locale.len() <= 32
+        && locale != "."
+        && locale != ".."
+        && locale
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn resolve_chromium_i18n(
@@ -571,7 +961,7 @@ fn resolve_chromium_i18n(
     };
 
     let mut candidate_locales = Vec::new();
-    if let Some(loc) = default_locale {
+    if let Some(loc) = default_locale.filter(|l| is_safe_locale_component(l)) {
         candidate_locales.push(loc);
     }
     candidate_locales.extend(["en", "en_US", "en_GB"]);
@@ -581,7 +971,7 @@ fn resolve_chromium_i18n(
             .join("_locales")
             .join(locale)
             .join("messages.json");
-        let Ok(content) = fs::read_to_string(&msg_path) else {
+        let Ok(content) = read_json_bounded(&msg_path) else {
             continue;
         };
         let Ok(Value::Object(map)) = serde_json::from_str(content.trim_start_matches('\u{feff}'))
@@ -632,6 +1022,11 @@ fn is_official_store_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("https://clients2.google.com/service/update2/crx")
         || lower.starts_with("https://edge.microsoft.com/extensionwebstorebase/v1/crx")
+        || lower.starts_with("https://go-updater.brave.com/extensions")
+        || lower.starts_with("https://extensions.brave.com/")
+        || lower.starts_with("https://brave-core-ext.s3.brave.com/")
+        || lower.starts_with("https://extension-updates.opera.com/")
+        || lower.starts_with("https://autoupdate.geo.opera.com/")
 }
 
 #[cfg(test)]
@@ -743,6 +1138,139 @@ mod tests {
             .unwrap();
         assert_eq!(
             ff.metadata.get("firefox_unsigned").map(String::as_str),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn blocks_locale_traversal_sorts_versions_numerically_and_reads_preferences() {
+        let dir = TempDir::new().unwrap();
+        let env = EnvMap::for_root(dir.path());
+
+        let profile_dir = PathBuf::from(env.get("LOCALAPPDATA").unwrap())
+            .join("BraveSoftware/Brave-Browser/User Data/Default");
+
+        // 1. Extension with two versions (`1.9_0` and `1.10_0`) AND a malicious traversal `default_locale`
+        let ext_base = profile_dir.join("Extensions/bbbbbbbbbbbbbbbb");
+        let v_old = ext_base.join("1.9_0");
+        let v_new = ext_base.join("1.10_0");
+        fs::create_dir_all(&v_old).unwrap();
+        fs::create_dir_all(v_new.join("_locales/en")).unwrap();
+        // Plant an out-of-tree messages.json that traversal `../..` would try to read
+        fs::write(
+            ext_base.join("messages.json"),
+            r#"{"appName":{"message":"ESCAPED_TRAVERSAL"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            v_new.join("_locales/en/messages.json"),
+            r#"{"appName":{"message":"Safe Brave Ext"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            v_old.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Old Version","version":"1.9"}"#,
+        )
+        .unwrap();
+        fs::write(
+            v_new.join("manifest.json"),
+            r#"{
+              "manifest_version": 3,
+              "name": "__MSG_appName__",
+              "version": "1.10",
+              "default_locale": "../..",
+              "update_url": "https://go-updater.brave.com/extensions"
+            }"#,
+        )
+        .unwrap();
+
+        // 2. Unpacked developer-mode extension referenced via Preferences (`location: 4`)
+        let unpacked_dir = dir.path().join("Users/Public/unpacked_ext");
+        fs::create_dir_all(&unpacked_dir).unwrap();
+        fs::write(
+            unpacked_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Unpacked Implant","version":"0.1"}"#,
+        )
+        .unwrap();
+
+        // 3. Disabled extension in Extensions/ (`state: 0` in Preferences)
+        let disabled_dir = profile_dir.join("Extensions/cccccccccccccccc/1.0_0");
+        fs::create_dir_all(&disabled_dir).unwrap();
+        fs::write(
+            disabled_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Disabled Ext","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        fs::write(
+            profile_dir.join("Preferences"),
+            r#"{
+              "extensions": {
+                "settings": {
+                  "bbbbbbbbbbbbbbbb": { "state": 1, "location": 1 },
+                  "cccccccccccccccc": { "state": 0, "location": 1 },
+                  "dddddddddddddddd": { "state": 1, "location": 4, "path": "C:\\Users\\Public\\unpacked_ext" }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let reg = InMemoryRegistry::new();
+        let cfg = CollectorConfig {
+            offline_root: Some(dir.path().to_path_buf()),
+            ..CollectorConfig::default()
+        };
+        let ctx = CollectorContext {
+            registry: &reg,
+            env: &env,
+            config: &cfg,
+        };
+
+        let out = BrowserExtensionsCollector.collect(&ctx);
+        assert_eq!(out.warnings, []);
+        assert_eq!(out.entries.len(), 2);
+
+        let brave_ext = out
+            .entries
+            .iter()
+            .find(|e| {
+                e.metadata.get("extension_id").map(String::as_str) == Some("bbbbbbbbbbbbbbbb")
+            })
+            .expect("Brave extension");
+        assert_eq!(
+            brave_ext
+                .metadata
+                .get("extension_version")
+                .map(String::as_str),
+            Some("1.10"),
+            "numeric sort must select 1.10_0 over 1.9_0"
+        );
+        assert_eq!(
+            brave_ext.metadata.get("extension_name").map(String::as_str),
+            Some("Safe Brave Ext"),
+            "traversal default_locale must be rejected in favor of safe fallback"
+        );
+        assert!(
+            !brave_ext.metadata.contains_key("non_store_update_url"),
+            "Brave official updater URL must be allowlisted"
+        );
+        assert!(is_official_store_url(
+            "https://extension-updates.opera.com/api/omaha/update/"
+        ));
+
+        let unpacked = out
+            .entries
+            .iter()
+            .find(|e| {
+                e.metadata.get("extension_id").map(String::as_str) == Some("dddddddddddddddd")
+            })
+            .expect("unpacked developer-mode extension from Preferences");
+        assert_eq!(
+            unpacked
+                .metadata
+                .get("unpacked_extension")
+                .map(String::as_str),
             Some("true")
         );
     }

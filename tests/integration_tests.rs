@@ -861,3 +861,93 @@ fn offline_root_scan_does_not_leak_analyst_identity_and_redact_scrubs_exports() 
     assert!(!diff_html.contains("synthetic.analyst"));
     assert!(!diff_html.contains("synth_tok_999"));
 }
+
+#[test]
+fn offline_root_never_queries_live_registry_and_records_clear_warnings() {
+    use persistwatch::registry::{
+        OfflineRegistryUnavailable, RegReadResult, RegView, RegistryReader,
+    };
+
+    // OfflineRegistryUnavailable directly reports OfflineUnavailable for every read API.
+    let stub = OfflineRegistryUnavailable;
+    assert_eq!(
+        stub.enum_values(RegHive::Hklm, r"SOFTWARE\Test", RegView::View64),
+        RegReadResult::OfflineUnavailable
+    );
+    assert_eq!(
+        stub.enum_subkeys(RegHive::Hklm, r"SOFTWARE\Test", RegView::View64),
+        RegReadResult::OfflineUnavailable
+    );
+    assert_eq!(
+        stub.get_value(RegHive::Hklm, r"SOFTWARE\Test", "Val", RegView::View64),
+        RegReadResult::OfflineUnavailable
+    );
+
+    // Full 7-category scan against an empty offline_root must yield ZERO live host registry
+    // entries (even on Windows) and record explicit offline-mode warnings.
+    let dir = TempDir::new().unwrap();
+    let cfg = CollectorConfig {
+        categories: Category::all().to_vec(),
+        include_disabled: false,
+        offline_root: Some(dir.path().to_path_buf()),
+    };
+    let snap = run_live_scan(&cfg);
+    assert_eq!(snap.mode, "offline");
+    assert_eq!(
+        snap.entries.len(),
+        0,
+        "offline-root scan must never merge live host registry entries"
+    );
+
+    for cat in [
+        Category::RunKeys,
+        Category::Services,
+        Category::Winlogon,
+        Category::Ifeo,
+        Category::BrowserExtensions,
+    ] {
+        assert!(
+            snap.warnings
+                .iter()
+                .any(|w| w.category == cat && w.message.contains("--offline-root")),
+            "expected explicit offline-mode registry warning for {cat:?}, got {:?}",
+            snap.warnings
+        );
+    }
+    assert!(
+        snap.warnings
+            .iter()
+            .all(|w| !w.message.contains("requires Windows")),
+        "offline-root warnings should explain offline mode rather than non-Windows host error"
+    );
+}
+
+#[test]
+fn report_command_preserves_unsupported_schema_version_error() {
+    let dir = TempDir::new().unwrap();
+    let future_path = dir.path().join("future_snapshot.json");
+    let snap = ScanSnapshot::new(
+        Utc::now(),
+        "HOST",
+        "windows",
+        "user",
+        "live",
+        vec![Category::RunKeys],
+        vec![],
+        vec![],
+    );
+    let mut val = serde_json::to_value(&snap).unwrap();
+    val["schema_version"] = serde_json::json!(99);
+    fs::write(&future_path, serde_json::to_string(&val).unwrap()).unwrap();
+
+    let err = execute(
+        &Cli::try_parse_from(["persistwatch", "report", future_path.to_str().unwrap()]).unwrap(),
+    )
+    .unwrap_err();
+
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("Unsupported snapshot schema version 99"),
+        "expected explicit schema version error, got: {msg}"
+    );
+}

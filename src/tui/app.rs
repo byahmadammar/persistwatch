@@ -71,6 +71,7 @@ pub struct TuiApp {
     pub search_active: bool,
     pub table_state: TableState,
     pub detail_scroll: u16,
+    pub warnings_scroll: u16,
     pub show_help: bool,
     pub show_warnings: bool,
     pub should_quit: bool,
@@ -135,6 +136,7 @@ impl TuiApp {
             search_active: false,
             table_state: TableState::default(),
             detail_scroll: 0,
+            warnings_scroll: 0,
             show_help: false,
             show_warnings: false,
             should_quit: false,
@@ -295,7 +297,7 @@ impl TuiApp {
             return;
         }
 
-        // Modal overlays consume Escape / toggle keys first.
+        // Modal overlays consume Escape / toggle / scroll keys first.
         if self.show_help {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
                 self.show_help = false;
@@ -303,8 +305,24 @@ impl TuiApp {
             return;
         }
         if self.show_warnings {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Char('w' | 'q')) {
-                self.show_warnings = false;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('w' | 'q') => self.show_warnings = false,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.warnings_scroll = self.warnings_scroll.saturating_add(1);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.warnings_scroll = self.warnings_scroll.saturating_sub(1);
+                }
+                KeyCode::PageDown | KeyCode::Char('J') => {
+                    self.warnings_scroll = self.warnings_scroll.saturating_add(5);
+                }
+                KeyCode::PageUp | KeyCode::Char('K') => {
+                    self.warnings_scroll = self.warnings_scroll.saturating_sub(5);
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    self.warnings_scroll = 0;
+                }
+                _ => {}
             }
             return;
         }
@@ -338,7 +356,10 @@ impl TuiApp {
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('?') => self.show_help = true,
-            KeyCode::Char('w') => self.show_warnings = true,
+            KeyCode::Char('w') => {
+                self.warnings_scroll = 0;
+                self.show_warnings = true;
+            }
             KeyCode::Char('/') => {
                 self.search_active = true;
             }
@@ -566,9 +587,18 @@ mod tests {
         app.handle_key(key(KeyCode::Char('r')));
         assert_eq!(app.min_risk, RiskLevel::Low);
 
-        // Warnings modal toggle
+        // Warnings modal toggle & vertical scrolling
         app.handle_key(key(KeyCode::Char('w')));
         assert!(app.show_warnings);
+        assert_eq!(app.warnings_scroll, 0);
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.warnings_scroll, 1);
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.warnings_scroll, 6);
+        app.handle_key(key(KeyCode::Char('k')));
+        assert_eq!(app.warnings_scroll, 5);
+        app.handle_key(key(KeyCode::Home));
+        assert_eq!(app.warnings_scroll, 0);
         app.handle_key(key(KeyCode::Esc));
         assert!(!app.show_warnings);
 

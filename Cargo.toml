@@ -5,6 +5,8 @@ edition = "2021"
 rust-version = "1.85"
 description = "Read-only Windows persistence and autostart security auditor with CLI, TUI, Authenticode verification, baseline diffing, and JSON/HTML reporting."
 license = "MIT"
+repository = "https://github.com/byahmadammar/persistwatch"
+readme = "README.md"
 keywords = ["windows", "security", "persistence", "forensics", "tui"]
 categories = ["command-line-utilities", "os::windows-apis"]
 
