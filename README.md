@@ -44,11 +44,32 @@
   - Scores entries from `0–100` (`CLEAN`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`) with structured `RiskHint` findings and MITRE ATT&CK references (tampered/revoked/unsigned binaries, LOLBins & obfuscated PowerShell, user-writable/UNC/ADS staging paths, recently dropped untrusted binaries, hidden elevated tasks, IFEO/Winlogon hijacks, sideloaded/over-privileged extensions).
 - **Baseline Snapshots & Drift Diffing**
   - Capture versioned JSON snapshots (`schema_version: 1`) and diff baseline vs. another snapshot or live host scan, flagging **Added**, **Changed**, and **Removed** entries with field-level deltas (`command`, `target_path`, `sha256`, `signature_status`, `publisher`, `enabled`, `service_dll`, `permissions`, `update_url`) and escalation alerts (e.g., `DIFF_SIGNATURE_DEGRADED`, `DIFF_HASH_CHANGED`).
-- **Dual Interface + Offline Reports**
-  - Full **`clap` CLI** (`scan`, `snapshot`, `diff`, `tui`, `report`) + interactive **`ratatui` TUI** dashboard with tabs, live search, risk/unsigned/diff filters, sorting, forensic inspector, and help/warnings modals.
-  - Exports **Terminal Tables**, **Structured JSON**, and **Self-Contained Offline HTML Reports** (zero external CDN dependencies, strict XSS escaping, interactive client-side search & filtering).
+- **Dual Interface + Zero-JS Offline Reports (v1.1.0)**
+  - Full **`clap` CLI** (`scan`, `snapshot`, `diff`, `tui`, `report`) + redesigned **Aegis Native `ratatui` TUI** with hairline borders, cobalt focus accent, muted semantic dots, live search, risk/unsigned/diff filters, sorting, side-by-side **Forensic Inspector** + expanded full-screen inspector modal (`Enter` / `i`), adaptive compact layout down to `60×18`, `NO_COLOR` fallback, and panic-hook + `Drop` idempotent terminal cleanup.
+  - Exports **Terminal Tables** (`NO_COLOR` and TTY compliant with right-aligned tabular ages), **Structured JSON**, and **Zero-JS Strict-CSP Offline HTML Reports** with pure-CSS `Auto | Light | Dark` theme switching, pure-CSS risk severity and baseline diff-kind filters, strict `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:;`, flat hairline KPI strip, tabular numerals, and print stylesheet.
 - **Offline Image & Demo Modes**
   - Audit mounted/extracted Windows directories cross-platform via `--offline-root <DIR>`, or explore the full CLI, diff engine, HTML reports, and TUI on any OS via `--demo` / `--baseline-demo`.
+
+---
+
+### Interface Showcase (Aegis Native)
+
+#### Interactive TUI & Forensic Inspector
+<p>
+  <img src="docs/screenshots/persistwatch-tui.png" alt="PersistWatch v1.1.0 Aegis Native TUI with Forensic Inspector" width="100%" />
+</p>
+
+#### Zero-JS Strict-CSP Offline HTML Report (Auto / Light / Dark + Pure-CSS Filters)
+<table>
+  <tr>
+    <th width="50%">Aegis Native Light</th>
+    <th width="50%">Aegis Native Dark</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/persistwatch-html-light.png" alt="PersistWatch Zero-JS HTML Report — Light Theme" width="100%" /></td>
+    <td><img src="docs/screenshots/persistwatch-html-dark.png" alt="PersistWatch Zero-JS HTML Report — Dark Theme" width="100%" /></td>
+  </tr>
+</table>
 
 ---
 
@@ -64,11 +85,13 @@ PersistWatch v1 enforces a strict non-mutating posture by architecture:
 | **Target Execution** | Never executes any audited binary, script, shortcut, or external OS helper process. |
 | **Output Writes** | Only writes files to paths explicitly supplied by the user (`snapshot <PATH>`, `--output`, `--json`, `--html`). |
 
-### Privacy & Report Handling
+### Privacy, Display Sanitization & Report Handling
 
 - **100% Local & Offline:** PersistWatch makes zero outbound network calls and collects zero telemetry. Authenticode checks use `WTD_CACHE_ONLY_URL_RETRIEVAL` and `WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT` so whole-chain revocation checks run strictly against the local OS cache with zero outbound CRL/OCSP traffic.
 - **Offline-Root Identity Isolation:** When auditing an extracted image via `--offline-root <DIR>`, PersistWatch stamps neutral `offline-image` / `offline` metadata instead of the analyst's own workstation hostname or username.
-- **Redacted Exports (`--redact`):** Unredacted snapshots and reports contain hostnames, OS usernames, `C:\Users\<user>\...` paths, task principals/authors, browser profile identifiers, and full persistence command lines. Pass `--redact` on `scan`, `snapshot`, `diff`, or `report` to scrub host/user identities, user profile segments, Firefox profile salts, and inline URL/CLI credentials before sharing reports externally.
+- **BiDi & Terminal Escape Sanitizer (`src/sanitize.rs`):** Untrusted registry values, task names, commands, and extension metadata are centrally sanitized across TUI, CLI tables, and HTML reports—stripping Unicode `BiDi` Trojan-Source overrides (`U+202A..=U+202E`, `U+2066..=U+2069`, `U+200E..=U+200F`, `U+061C`), 7-bit and 8-bit ANSI CSI / OSC (`OSC 52` clipboard hijack, `OSC 8` hyperlinks, `OSC 0/2` title spoofing) / DCS / C1 escapes, and C0/C1/DEL/NUL controls—while keeping raw forensic domain records intact for JSON exports and baseline diffing.
+- **Zero-JS Strict-CSP HTML Reports:** Generated HTML reports execute **zero JavaScript** and enforce `default-src 'none'; style-src 'unsafe-inline'; img-src data:;` alongside strict HTML escaping, with interactive theme switching (`Auto | Light | Dark`) and risk/diff-kind filtering implemented purely in CSS.
+- **Redacted Exports (`--redact`):** Unredacted snapshots and reports contain hostnames, OS usernames, `C:\Users\<user>\...` paths, task principals/authors, browser profile identifiers, and full persistence command lines. Pass `--redact` on `scan`, `snapshot`, `diff`, or `report` to scrub host/user identities, user profile segments, Firefox profile salts, and inline URL/CLI credentials before sharing reports externally. Includes the v1.1.0 infinite-loop DoS fix in `redact_user_profile_paths` for non-ASCII (e.g., Arabic) and symbol Windows usernames followed by `/`.
 
 ---
 
@@ -88,29 +111,37 @@ PersistWatch v1 enforces a strict non-mutating posture by architecture:
 
 ### Installation & Building
 
-#### Prerequisites
+#### Install on Windows via Scoop
+```powershell
+scoop bucket add byahmadammar https://github.com/byahmadammar/scoop-bucket
+scoop install byahmadammar/persistwatch
+```
+
+Prebuilt Windows (`.zip`) and Linux (`.tar.gz`) release archives—along with `.sha256` sidecars, consolidated `SHA256SUMS.txt`, CycloneDX SBOMs, and SLSA build provenance attestations—are also published on [GitHub Releases](https://github.com/byahmadammar/persistwatch/releases).
+
+#### Prerequisites (Building from Source)
 - Rust **1.85+** (`rustup`, `cargo`)
 - On **Windows 10/11** (native live auditing & Authenticode verification): MSVC or GNU toolchain.
 
 #### Build on Windows (Native Release Binary)
 ```powershell
-git clone <repo-url> persistwatch
+git clone https://github.com/byahmadammar/persistwatch.git
 cd persistwatch
-cargo build --release
+cargo build --release --locked
 # Binary located at: target\release\persistwatch.exe
 ```
 
 #### Build, Test, & Cross-Check from Linux / macOS
 ```bash
 # Run full unit + integration test suite
-cargo test
+cargo test --all-targets --locked
 
 # Enforce zero Clippy warnings (host target)
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings
 
 # Cross-check the Windows Win32 implementation with zero Clippy warnings
 rustup target add x86_64-pc-windows-gnu
-cargo clippy --target x86_64-pc-windows-gnu --all-targets --all-features -- -D warnings
+cargo clippy --target x86_64-pc-windows-gnu --all-targets --locked -- -D warnings
 ```
 
 ---
@@ -156,32 +187,14 @@ persistwatch tui --demo --baseline-demo
 
 ### Interactive TUI Keybindings
 
-```text
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ PersistWatch v1.0.0  READ-ONLY   Host: WIN11-FINANCE-04 | Mode: live | 2026-12-25 UTC  │
-│ Entries: 15   CRIT:4 HIGH:2 MED:1 LOW:0 CLEAN:8 | Unsigned/Bad:4 | Diff: +6 ~1 -0      │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 1:All (15) | 2:RunKeys | 3:Startup | 4:Tasks | 5:Services | 6:Winlogon | 7:IFEO | 8:Ext│
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Search: (press /) | MinRisk:CLEAN | UnsignedOnly:off | DiffOnly:off | Sort:Risk ↓      │
-├───────────────────────────────────────────┬────────────────────────────────────────────┤
-│ Δ  Risk     Category  Name       Sig   Age│ CRITICAL sethc.exe [Debugger] (Score 100)  │
-│ +  CRITICAL IFEO      sethc.exe  Cat   420│ Category: IFEO | Enabled: Yes              │
-│ ~  CRITICAL RunKeys   CorpAgent  Inval  2d│ Command:  C:\Windows\System32\cmd.exe      │
-│ +  CRITICAL Tasks     CacheOpt   Cat   400│ SHA-256:  77aabbcc...                      │
-│ +  CRITICAL Winlogon  Userinit#2 Unsig  2d│ [CRITICAL][T1546.012] IFEO hijack on       │
-│ +  HIGH     RunKeys   CloudSync  Unsig  1d│   Windows accessibility binary             │
-└───────────────────────────────────────────┴────────────────────────────────────────────┘
- ↑↓/jk:Move | Tab/1-8:Category | /:Search | r:Risk | u:Unsigned | d:DiffOnly | s:Sort | ?
-```
-
 | Key | Action |
 |---|---|
 | `↑` / `↓` or `k` / `j` | Move selection up / down |
 | `g` / `G` (`Home` / `End`) | Jump to first / last entry |
-| `J` / `K` (`PgDn` / `PgUp`) | Scroll the Forensic Inspector pane |
-| `Tab` / `Shift+Tab` / `←` `→` / `1–8` | Switch persistence category tab |
-| `/` | Live search (name, path, command, SHA-256, publisher, MITRE ATT&CK) |
+| `Enter` / `i` | Open / close expanded **Forensic Inspector** modal (`n`/`p` or `←`/`→` for next/prev entry inside modal) |
+| `J` / `K` (`PgDn` / `PgUp`) | Scroll the Forensic Inspector pane (or active modal) |
+| `Tab` / `Shift+Tab` / `←` `→` / `h` `l` / `1–8` | Switch persistence category tab |
+| `/` | Live search (name, path, command, SHA-256, publisher, MITRE ATT&CK; `Ctrl+U` clears input) |
 | `r` | Cycle minimum risk level (`CLEAN → LOW → MEDIUM → HIGH → CRITICAL`) |
 | `u` | Toggle unsigned / invalid / untrusted / missing targets only |
 | `d` | Toggle baseline diff changes only (when a baseline is loaded) |
@@ -189,7 +202,7 @@ persistwatch tui --demo --baseline-demo
 | `w` | Open Collector Warnings modal (e.g., Access Denied registry subkeys) |
 | `?` | Open Keyboard Shortcuts help modal |
 | `Esc` | Clear active filters or close modal |
-| `q` / `Ctrl+C` | Exit PersistWatch |
+| `q` / `Ctrl+C` | Exit PersistWatch cleanly (restoring terminal state) |
 
 ---
 
@@ -203,6 +216,8 @@ src/
 ├── engine.rs                # Read-only scan orchestrator
 ├── model.rs                 # Core domain types & versioned snapshot schema
 ├── safety.rs                # Read-only safety invariants & policy constants
+├── sanitize.rs              # Centralized BiDi / ANSI (CSI/OSC/DCS/C1) / control display sanitizer
+├── redact.rs                # Privacy redaction (--redact) for paths, identities & credentials
 ├── path_util.rs             # Windows command parsing, env expansion, NT path normalization
 ├── lnk.rs                   # Pure-Rust read-only .lnk (MS-SHLLINK) & .url parser
 ├── risk.rs                  # Heuristic risk engine & MITRE ATT&CK hint rules
@@ -225,13 +240,13 @@ src/
 │   └── browser_ext.rs       # Chrome, Edge, Brave, Opera, Vivaldi, Firefox & Policy extensions
 ├── report/
 │   ├── mod.rs               # OutputFormat selector
-│   ├── table.rs             # Terminal table renderer
+│   ├── table.rs             # NO_COLOR/TTY-compliant terminal table renderer
 │   ├── json.rs              # JSON report exporter
-│   └── html.rs              # Standalone XSS-safe interactive HTML report generator
+│   └── html.rs              # Zero-JS strict-CSP Aegis Native Light/Dark HTML report generator
 └── tui/
-    ├── mod.rs               # crossterm lifecycle & event loop
+    ├── mod.rs               # Panic-safe crossterm lifecycle & event loop
     ├── app.rs               # Decoupled TUI state machine (filters, sorting, modals)
-    └── ui.rs                # ratatui dashboard rendering
+    └── ui.rs                # Aegis Native ratatui dashboard & adaptive layout rendering
 ```
 
 ### License
@@ -274,9 +289,12 @@ Released under the [MIT License](https://opensource.org/licenses/MIT).
 - **لقطات الخط الأساسي (Baseline) والمقارنة التفاضلية (Diff):**
   - حفظ لقطة JSON موثّقة بالإصدار (`schema_version: 1`) ومقارنتها بلقطة أخرى أو بفحص مباشر، مع إبراز العناصر **المضافة (`ADDED`)** و**المعدّلة (`CHANGED`)** و**المحذوفة (`REMOVED`)** وإظهار التغييرات على مستوى كل حقل (تغير بصمة SHA-256، تدهور حالة التوقيع من موثوق إلى غير موثوق، تغير الأمر أو المسار أو الناشر أو صلاحيات الإضافة).
 
-- **واجهة سطر أوامر (`clap`) + واجهة طرفية تفاعلية (`ratatui`) + تقارير HTML/JSON:**
-  - واجهة تفاعلية غنية في الطرفية مع تبويبات للفئات وبحث فوري وفلاتر الخطورة والتوقيع والفروقات ونافذة فحص جنائي تفصيلية.
-  - تقارير **HTML** مستقلة تماماً (تعمل دون إنترنت، محمية بالكامل ضد XSS، ومزودة ببحث وفلاتر فورية داخل المتصفح).
+- **واجهة سطر أوامر (`clap`) + واجهة طرفية Aegis Native (`ratatui`) + تقارير HTML بدون JavaScript (v1.1.0):**
+  - واجهة طرفية تفاعلية معاد تصميمها بأسلوب **Aegis Native** مع تبويبات للفئات وبحث فوري وفلاتر الخطورة والتوقيع والفروقات ولوحة **الفحص الجنائي (Forensic Inspector)** مع نافذة عرض موسّعة (`Enter` / `i`)، وتكيّف تلقائي مع الشاشات الضيقة حتى `60×18`، ودعم `NO_COLOR` واستعادة آمنة للطرفية عند الإغلاق أو الأعطال المفاجئة.
+  - تقارير **HTML** مستقلة تماماً تعمل دون إنترنت وبصفر **JavaScript** مع سياسة أمان محتوى صارمة (`default-src 'none'; style-src 'unsafe-inline'; img-src data:;`)، ومبدّل سمات نقي بـ CSS (`Auto | Light | Dark`)، وفلاتر نقية بـ CSS لمستويات الخطورة وأنواع التغييرات التفاضلية، وتنسيق جاهز للطباعة.
+- **تطهير العرض والتحصين الأمني (`src/sanitize.rs` و `--redact`):**
+  - تطهير مركزي لجميع نصوص العرض في الطرفية والجداول وتقارير HTML لإزالة محارف التوجيه الثنائي (**BiDi Trojan-Source** مثل `U+202A..=U+202E` و `U+2066..=U+2069` و `U+200E..=U+200F` و `U+061C`) وتسلسلات **ANSI / OSC** (`OSC 52` / `OSC 8` / `OSC 0`) و C0/C1/DEL/NUL دون المساس بالبيانات الجنائية الأصلية في JSON والمقارنة التفاضلية.
+  - إصلاح ثغرة الحلقة اللانهائية (DoS) في خيار التنقيح `--redact` (`redact_user_profile_paths`) عند وجود أسماء مستخدمي ويندوز عربية أو غير ASCII أو تحتوي رموزاً متبوعة بـ `/`.
 
 ---
 
@@ -308,20 +326,33 @@ Released under the [MIT License](https://opensource.org/licenses/MIT).
 
 ---
 
-### البناء والتشغيل والاختبارات
+### التثبيت والبناء والاختبارات
+
+#### التثبيت السريع على ويندوز عبر Scoop
+
+</div>
+
+```powershell
+scoop bucket add byahmadammar https://github.com/byahmadammar/scoop-bucket
+scoop install byahmadammar/persistwatch
+```
+
+<div dir="rtl">
+
+#### البناء من المصدر وتشغيل الاختبارات
 
 </div>
 
 ```powershell
 # البناء على نظام ويندوز لإنتاج الملف التنفيذي النهائي
-cargo build --release
+cargo build --release --locked
 
 # تشغيل جميع اختبارات الوحدة والاختبارات التكاملية
-cargo test
+cargo test --all-targets --locked
 
 # التحقق من خلو الشيفرة من أي تحذيرات Clippy (0 تحذيرات)
-cargo clippy --all-targets --all-features -- -D warnings
-cargo clippy --target x86_64-pc-windows-gnu --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings
+cargo clippy --target x86_64-pc-windows-gnu --all-targets --locked -- -D warnings
 ```
 
 <div dir="rtl">
@@ -368,9 +399,10 @@ persistwatch tui --demo --baseline-demo
 |---|---|
 | `↑` / `↓` أو `k` / `j` | التنقل بين العناصر |
 | `g` / `G` | الانتقال إلى أول أو آخر عنصر |
-| `J` / `K` أو `PgDn` / `PgUp` | تمرير لوحة الفحص الجنائي التفصيلية |
-| `Tab` / `←` `→` / `1–8` | التبديل بين تبويبات فئات الاستمرارية |
-| `/` | بحث فوري (الاسم، المسار، الأمر، SHA-256، الناشر، MITRE ATT&CK) |
+| `Enter` / `i` | فتح أو إغلاق نافذة **الفحص الجنائي الموسّعة** (`n`/`p` أو `←`/`→` للتنقل بين العناصر داخلها) |
+| `J` / `K` أو `PgDn` / `PgUp` | تمرير لوحة الفحص الجنائي التفصيلية أو النافذة المنبثقة |
+| `Tab` / `←` `→` / `h` `l` / `1–8` | التبديل بين تبويبات فئات الاستمرارية |
+| `/` | بحث فوري (الاسم، المسار، الأمر، SHA-256، الناشر، MITRE ATT&CK؛ `Ctrl+U` لمسح البحث) |
 | `r` | تدوير الحد الأدنى لمستوى الخطورة (`CLEAN → CRITICAL`) |
 | `u` | عرض الأهداف غير الموقعة أو المعطوبة أو المفقودة فقط |
 | `d` | عرض العناصر المتغيرة مقارنة بالخط الأساسي فقط |
@@ -378,7 +410,7 @@ persistwatch tui --demo --baseline-demo
 | `w` | عرض نافذة تحذيرات الجمع (مثل مفاتيح السجل المرفوضة الصلاحية) |
 | `?` | عرض نافذة المساعدة والاختصارات |
 | `Esc` | مسح الفلاتر النشطة أو إغلاق النافذة المنبثقة |
-| `q` أو `Ctrl+C` | إغلاق الأداة بأمان |
+| `q` أو `Ctrl+C` | إغلاق الأداة بأمان مع استعادة حالة الطرفية |
 
 ---
 
