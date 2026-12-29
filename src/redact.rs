@@ -194,6 +194,7 @@ fn redact_user_profile_paths(input: &str) -> String {
                 && bytes[i - 1] != b'_'
                 && bytes[i - 1] != b'-';
         if prev_is_boundary && bytes[i] == b'/' {
+            let mut matched_unix = false;
             for marker in ["/Users/", "/home/"] {
                 if input[i..].starts_with(marker) {
                     let prefix_end = i + marker.len();
@@ -203,11 +204,12 @@ fn redact_user_profile_paths(input: &str) -> String {
                         out.push_str(marker);
                         out.push_str(REDACTED);
                         i = seg_end;
+                        matched_unix = true;
                         break;
                     }
                 }
             }
-            if i < bytes.len() && out.ends_with(REDACTED) {
+            if matched_unix {
                 continue;
             }
         }
@@ -483,11 +485,20 @@ mod tests {
         use crate::model::Category;
         use chrono::Utc;
 
-        // Multi-byte UTF-8 spanning byte index 8 inside `<Drive>:\...` must not panic.
+        // Multi-byte UTF-8 spanning byte index 8 inside `<Drive>:\...` must not panic,
+        // and non-ASCII / symbol usernames followed by `/` must never infinite-loop.
         assert_eq!(redact_text(r"C:\مجلد\app.exe"), r"C:\مجلد\app.exe");
         assert_eq!(
             redact_text(r"C:\Users\أحمد\AppData\Local\run.exe"),
             r"C:\Users\<REDACTED>\AppData\Local\run.exe"
+        );
+        assert_eq!(
+            redact_text(r"C:\Users\أحمد/AppData/run.exe"),
+            r"C:\Users\<REDACTED>/AppData/run.exe"
+        );
+        assert_eq!(
+            redact_text(r"C:\Users\alice!/run.exe"),
+            r"C:\Users\<REDACTED>/run.exe"
         );
 
         let mut domain_task =

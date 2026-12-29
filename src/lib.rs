@@ -19,6 +19,7 @@ pub mod registry;
 pub mod report;
 pub mod risk;
 pub mod safety;
+pub mod sanitize;
 pub mod snapshot;
 pub mod tui;
 pub mod verify;
