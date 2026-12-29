@@ -16,7 +16,9 @@ use crate::report::html::{
 use crate::report::json::{
     render_diff_json, render_snapshot_json, write_diff_json, write_snapshot_json,
 };
-use crate::report::table::{render_diff_table, render_snapshot_table};
+use crate::report::table::{
+    render_diff_table_styled, render_snapshot_table_styled, should_use_color,
+};
 use crate::report::OutputFormat;
 use crate::snapshot::{diff_snapshots, load_diff_report, load_snapshot, save_snapshot, DiffReport};
 use crate::tui::run_tui;
@@ -326,14 +328,20 @@ fn handle_scan(args: &ScanArgs) -> Result<()> {
         }
     }
 
+    let use_color = args.output.is_none() && should_use_color();
     let rendered = if args.only_changes {
         if let Some(ref d) = diff_report {
-            render_diff_by_format(d, args.format)?
+            render_diff_by_format(d, args.format, use_color)?
         } else {
-            render_snapshot_by_format(&display_snapshot, None, args.format)?
+            render_snapshot_by_format(&display_snapshot, None, args.format, use_color)?
         }
     } else {
-        render_snapshot_by_format(&display_snapshot, diff_report.as_ref(), args.format)?
+        render_snapshot_by_format(
+            &display_snapshot,
+            diff_report.as_ref(),
+            args.format,
+            use_color,
+        )?
     };
 
     emit_output(&rendered, args.output.as_deref())
@@ -378,7 +386,8 @@ fn handle_diff(args: &DiffArgs) -> Result<()> {
         write_diff_html(html_path, &diff)?;
     }
 
-    let rendered = render_diff_by_format(&diff, args.format)?;
+    let use_color = args.output.is_none() && should_use_color();
+    let rendered = render_diff_by_format(&diff, args.format, use_color)?;
     emit_output(&rendered, args.output.as_deref())
 }
 
@@ -430,7 +439,9 @@ fn handle_report(args: &ReportArgs) -> Result<()> {
                 }
             }
 
-            let rendered = render_snapshot_by_format(&snapshot, diff.as_ref(), args.format)?;
+            let use_color = args.output.is_none() && should_use_color();
+            let rendered =
+                render_snapshot_by_format(&snapshot, diff.as_ref(), args.format, use_color)?;
             emit_output(&rendered, args.output.as_deref())
         }
         Err(
@@ -465,7 +476,8 @@ fn handle_report(args: &ReportArgs) -> Result<()> {
                 }
             }
 
-            let rendered = render_diff_by_format(&diff, args.format)?;
+            let use_color = args.output.is_none() && should_use_color();
+            let rendered = render_diff_by_format(&diff, args.format, use_color)?;
             emit_output(&rendered, args.output.as_deref())
         }
     }
@@ -475,13 +487,14 @@ fn render_snapshot_by_format(
     snapshot: &ScanSnapshot,
     diff: Option<&DiffReport>,
     format: OutputFormat,
+    use_color: bool,
 ) -> Result<String> {
     match format {
         OutputFormat::Table => {
-            let mut out = render_snapshot_table(snapshot);
+            let mut out = render_snapshot_table_styled(snapshot, use_color);
             if let Some(d) = diff {
                 out.push('\n');
-                out.push_str(&render_diff_table(d));
+                out.push_str(&render_diff_table_styled(d, use_color));
             }
             Ok(out)
         }
@@ -490,9 +503,13 @@ fn render_snapshot_by_format(
     }
 }
 
-fn render_diff_by_format(diff: &DiffReport, format: OutputFormat) -> Result<String> {
+fn render_diff_by_format(
+    diff: &DiffReport,
+    format: OutputFormat,
+    use_color: bool,
+) -> Result<String> {
     match format {
-        OutputFormat::Table => Ok(render_diff_table(diff)),
+        OutputFormat::Table => Ok(render_diff_table_styled(diff, use_color)),
         OutputFormat::Json => Ok(render_diff_json(diff)?),
         OutputFormat::Html => Ok(render_diff_html(diff)),
     }
